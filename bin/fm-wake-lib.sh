@@ -971,6 +971,82 @@ _fm_atomic_replace() {
   mv -f -- "$1" "$2"
 }
 
+# Announcement-progress record beside the recovery marker
+# (docs/watcher-continuity.md "Announcement" owns the contract): the durable
+# wake-queue sequence observed when the current episode was last announced. It
+# lets an ordinary watcher start tell a row that arrived after the announcement
+# from a row that is merely still undrained.
+FM_RECOVERY_ANNOUNCED_SEQ=
+
+# Read the recorded announcement sequence into FM_RECOVERY_ANNOUNCED_SEQ.
+# Returns 0 only for a whole decimal value; a missing, unreadable, or malformed
+# record (state written before this rule existed) leaves it empty and returns 1,
+# which the reopen reads as unknown.
+_fm_recovery_announced_seq_read() {  # <marker>
+  local file=$1 line extra
+  FM_RECOVERY_ANNOUNCED_SEQ=
+  file="${file}.announced-seq"
+  [ -f "$file" ] && [ ! -L "$file" ] || return 1
+  { IFS= read -r line && ! IFS= read -r extra; } < "$file" || return 1
+  case "$line" in
+    ''|*[!0-9]*) return 1 ;;
+  esac
+  FM_RECOVERY_ANNOUNCED_SEQ=$line
+}
+
+# Current durable queue sequence into FM_WAKE_QUEUE_SEQ_NOW, read without a
+# fork. 0 when the counter is missing or unreadable, matching the append path's
+# own normalization of a lost counter.
+FM_WAKE_QUEUE_SEQ_NOW=
+_fm_wake_queue_seq_read() {
+  local line=''
+  FM_WAKE_QUEUE_SEQ_NOW=0
+  if [ -f "$STATE/.wake-queue.seq" ]; then
+    IFS= read -r line < "$STATE/.wake-queue.seq" || true
+  fi
+  case "$line" in
+    ''|*[!0-9]*) return 0 ;;
+  esac
+  FM_WAKE_QUEUE_SEQ_NOW=$line
+}
+
+# True when decimal sequence <a> is strictly greater than <b>. Orders the
+# normalized digit strings instead of shell arithmetic so a value past 64 bits
+# still compares correctly.
+_fm_wake_seq_gt() {  # <a> <b>
+  local a=${1:-0} b=${2:-0} lead
+  lead=${a%%[!0]*}
+  a=${a#"$lead"}
+  lead=${b%%[!0]*}
+  b=${b#"$lead"}
+  a=${a:-0}
+  b=${b:-0}
+  if [ "${#a}" -ne "${#b}" ]; then
+    [ "${#a}" -gt "${#b}" ]
+    return
+  fi
+  [ "$a" \> "$b" ]
+}
+
+# Record the queue sequence current at announcement. Best-effort by design: the
+# marker stays the durable truth, and a failed record only costs one bounded
+# reopen on the next start because that start then reads an unknown record. A
+# publisher that does not hold the queue lock can be overtaken by a concurrent
+# append, which leaves the record one row behind and likewise costs at most one
+# bounded reopen.
+_fm_recovery_announced_seq_record_locked() {  # <marker>
+  local file=$1 tmp
+  file="${file}.announced-seq"
+  _fm_wake_queue_seq_read
+  tmp=$(mktemp "${file}.tmp.XXXXXX") || return 1
+  if ! printf '%s\n' "$FM_WAKE_QUEUE_SEQ_NOW" > "$tmp" \
+    || ! chmod 0600 "$tmp" \
+    || ! _fm_atomic_replace "$tmp" "$file"; then
+    rm -f -- "$tmp"
+    return 1
+  fi
+}
+
 _fm_recovery_marker_write_locked() {
   # Mint and write with sequential assignments only: two sibling $() on one
   # command is a bash 5.2 parse-error landmine when a CHLD trap is set
@@ -997,6 +1073,11 @@ _fm_recovery_marker_write_locked() {
     return 1
   fi
   FM_RECOVERY_MARKER_WRITTEN_TOKEN=$token
+  if [ "$status" = announced ]; then
+    # Every announcement records the queue sequence it covers, inside the same
+    # marker critical section, so the next ordinary start can require progress.
+    _fm_recovery_announced_seq_record_locked "$marker" || true
+  fi
 }
 
 # Apply the downtime republication states owned by docs/watcher-continuity.md
@@ -1312,8 +1393,12 @@ _fm_recovery_marker_arm_check() {
 # Apply the owner-documented announced-episode arm transition atomically with
 # the queue read. Handling successors and foreground checkpoints must not call
 # this transition.
+# An announced episode reopens only when the durable queue advanced past the
+# sequence its announcement recorded: a row that arrived afterwards still
+# resurfaces once, while a row that is merely still undrained leaves the
+# episode announced, so repeated ordinary starts stay idempotent.
 _fm_recovery_marker_reopen_announced() {
-  local marker=$1 bound=${2:-} lock
+  local marker=$1 bound=${2:-} lock reopen=0 record=0
   lock="${marker}.lock"
   fm_recovery_lock_wait "$FM_WAKE_QUEUE_LOCK" "$bound" || return 1
   if ! fm_recovery_lock_wait "$lock" "$bound"; then
@@ -1327,14 +1412,30 @@ _fm_recovery_marker_reopen_announced() {
   fi
   case "$FM_RECOVERY_MARKER_TOKEN" in
     announced:*)
-      if [ -s "$FM_WAKE_QUEUE" ] \
-        && ! _fm_recovery_marker_write_locked "$marker" downtime ""; then
-        fm_lock_release "$lock"
-        fm_lock_release "$FM_WAKE_QUEUE_LOCK"
-        return 1
+      if [ -s "$FM_WAKE_QUEUE" ]; then
+        if _fm_recovery_announced_seq_read "$marker"; then
+          _fm_wake_queue_seq_read
+          if _fm_wake_seq_gt "$FM_WAKE_QUEUE_SEQ_NOW" "$FM_RECOVERY_ANNOUNCED_SEQ"; then
+            reopen=1
+          fi
+        else
+          # Unknown record: allow exactly one reopen, then record the sequence
+          # so the following start is idempotent again.
+          reopen=1
+          record=1
+        fi
       fi
       ;;
   esac
+  if [ "$reopen" -eq 1 ] \
+    && ! _fm_recovery_marker_write_locked "$marker" downtime ""; then
+    fm_lock_release "$lock"
+    fm_lock_release "$FM_WAKE_QUEUE_LOCK"
+    return 1
+  fi
+  if [ "$record" -eq 1 ]; then
+    _fm_recovery_announced_seq_record_locked "$marker" || true
+  fi
   fm_lock_release "$lock"
   fm_lock_release "$FM_WAKE_QUEUE_LOCK"
 }
