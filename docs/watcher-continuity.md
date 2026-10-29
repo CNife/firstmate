@@ -236,10 +236,12 @@ The away return brief treats a still-open handling episode as a wake in progress
 ### Announcement
 
 An unacknowledged downtime generation is announced at most once.
-The first recovery marks that generation announced, and later empty-queue arms leave it announced until durable work or interrupted handling makes recovery pending again.
-A non-successor watcher start checks the durable queue and recovery marker under their locks.
-If an announced-but-unacknowledged episode has an empty queue, the arm leaves that generation announced, making repeated empty-queue arms idempotent while a long-poll source is merely alive.
-If a durable row arrived after the announcement, the arm opens a fresh pending downtime generation so buried work still resurfaces once.
+The first recovery marks that generation announced, and later arms leave it announced until durable work or interrupted handling makes recovery pending again.
+Every announcement records the durable queue's append sequence beside the marker in `state/.watcher-down.announced-seq`.
+A non-successor watcher start checks the durable queue, that record, and the recovery marker under their locks.
+If the queue's sequence has not advanced since the record, the arm leaves the announced generation announced, so an announced-but-unacknowledged episode whose row is merely still undrained stays announced and repeated ordinary starts are idempotent as well as repeated empty-queue arms.
+Only a queue sequence strictly past the recorded one reopens the episode as a fresh pending downtime generation, so a row that arrived after the announcement still resurfaces once.
+A missing or unreadable record - state written before this rule, or a lost file - allows exactly one reopen, which records the sequence so the following start is idempotent again; deleting the record is therefore the whole rollback.
 A Codex foreground checkpoint skips the announced-episode reopen transition, so an already-announced generation stays announced while the checkpoint continues its bounded supervision.
 Its ordinary arm check still announces a never-announced generation, including one made pending by a durable queue append during the checkpoint.
 
@@ -500,6 +502,7 @@ They also prove that a legacy or handoff-phase watcher marker from an absent rep
 - A persistent live successor after recovery.
 - An idle live Lavish source that stays quiet until its real result wakes promptly.
 - An append that reopens an announced empty recovery.
+- An announced episode whose queue sequence is unchanged, which must stay announced across an ordinary start instead of resurfacing again, and one whose recorded sequence is missing or behind, which must reopen exactly once and then stay idempotent.
 - An external append beside a handling successor's inherited rows that surfaces both before and after the prior handling turn acknowledges its rows, including after a lost or malformed sequence counter and when the new row repeats an acknowledged inherited row byte for byte.
 - A watcher close inside the handling window that must leave the printed acknowledgement valid.
 - A re-arm whose recovery cycle is slowed after confirmation and must still surface rather than read as a watcher that stayed live.
