@@ -113,6 +113,21 @@ write_remote_delta() {  # <result-path> <status-line>
   rm -f "$payload" "$empty"
 }
 
+# Advance the durable queue the way a writer that leaves the recovery marker
+# announced does: one new row at the next sequence, without the downtime
+# republication fm_wake_append performs. This is the fixture for work that
+# arrived after an announcement, which an ordinary start still has to surface.
+append_unannounced_wake() {  # <state> <kind> <key> <payload>
+  local state=$1 seq
+  seq=$(cat "$state/.wake-queue.seq" 2>/dev/null || true)
+  case "$seq" in
+    ''|*[!0-9]*) seq=0 ;;
+  esac
+  seq=$((seq + 1))
+  printf '%s\n' "$seq" > "$state/.wake-queue.seq" || return 1
+  printf '%s\t%s\t%s\t%s\t%s\n' "$(date +%s)" "$seq" "$2" "$3" "$4" >> "$state/.wake-queue"
+}
+
 status_signature() {  # <status-path>
   bash -c '
     . "$1"
@@ -670,15 +685,18 @@ test_interrupted_handling_is_redrained_on_rearm() {
   [ -n "$generation_before" ] || fail "crash-gap recovery left no recovery generation"
 
   start_rearm_arm "$home" "$state" "$fakebin" "$dir/reason-emit-crash-replay.out"
-  wait_for_exit "$ARM_PID" "$REARM_EXIT_POLLS" || fail "a crash after reason emission stranded the durable wake"
   recovery_arm=$ARM_PID
-  grep -F 'check: rearm-resurface' "$dir/reason-emit-crash-replay.out" >/dev/null \
-    || fail "a crash after reason emission did not re-drain recovery"
+  is_live_non_zombie "$recovery_arm" \
+    || fail "an ordinary restart resurfaced an announced episode whose queue sequence had not advanced"
+  ! grep -F 'check: rearm-resurface' "$dir/reason-emit-crash-replay.out" >/dev/null \
+    || fail "an ordinary restart re-emitted the already-announced recovery"
   generation_replay=$(recovery_marker_generation "$state/.watcher-down")
-  [ -n "$generation_replay" ] \
-    || fail "reason-emission replay left no recovery generation"
+  [ "$generation_replay" = "$generation_before" ] \
+    || fail "an unchanged queue sequence churned the announced generation: $(cat "$state/.watcher-down")"
   grep "$(printf '\tsignal\tinterrupted.status\t')" "$state/.wake-queue" >/dev/null \
-    || fail "reason-emission replay removed the unacknowledged durable wake"
+    || fail "the announced-but-undrained durable wake was dropped instead of left for re-drain"
+  kill -TERM "$recovery_arm" 2>/dev/null || fail "could not stop the ordinary restart"
+  wait "$recovery_arm" 2>/dev/null || true
 
   start_rearm_arm "$home" "$state" "$fakebin" "$dir/handling-successor-arm.out" "$recovery_arm"
   is_live_non_zombie "$ARM_PID" \
@@ -942,6 +960,142 @@ test_append_wakes_live_announced_watcher() {
   grep "$(printf '\tcheck\tinbox:fixture\t')" "$state/.wake-queue" >/dev/null \
     || fail "the appended wake was not durable when recovery surfaced"
   pass "watch-arm: appending work reopens an announced empty recovery"
+}
+
+# The wake-resurface storm this pins: an announced episode whose row is merely
+# still undrained used to be republished on every ordinary start, so each start
+# emitted another `check: rearm-resurface` and the host queued identical
+# follow-ups about once per second. The queue sequence the announcement
+# recorded is unchanged here, so the start must leave the episode announced.
+test_announced_episode_with_undrained_queue_stays_announced() {
+  local dir home state fakebin armout generation i
+  dir=$(make_case announced-undrained-queue)
+  home="$dir/home"
+  state="$dir/state"
+  fakebin="$dir/fakebin"
+  armout="$dir/arm.out"
+  mkdir -p "$home/data"
+
+  append_wake "$state" check inbox:fixture 'check: still-undrained fixture row' \
+    || fail "could not queue the fixture wake"
+  FM_STATE_OVERRIDE="$state" bash -c '. "$1"; fm_recovery_marker_arm_check "$2"' \
+    _ "$ROOT/bin/fm-wake-lib.sh" "$state/.watcher-down" \
+    || fail "could not announce the queued fixture episode"
+  generation=$(recovery_marker_generation "$state/.watcher-down")
+  case "$(cat "$state/.watcher-down")" in
+    announced:downtime:"$generation") ;;
+    *) fail "announced episode has the wrong shape: $(cat "$state/.watcher-down")" ;;
+  esac
+  [ "$(cat "$state/.watcher-down.announced-seq" 2>/dev/null || true)" = "$(cat "$state/.wake-queue.seq")" ] \
+    || fail "announcing the episode did not record the durable queue sequence"
+
+  start_rearm_arm "$home" "$state" "$fakebin" "$armout"
+  i=0
+  while [ "$i" -lt 60 ] && is_live_non_zombie "$ARM_PID"; do
+    sleep 0.1
+    i=$((i + 1))
+  done
+  if ! is_live_non_zombie "$ARM_PID"; then
+    wait "$ARM_PID" 2>/dev/null || true
+    fail "an unchanged queue sequence resurfaced the same announced episode: $(cat "$armout")"
+  fi
+  ! grep -F 'check: rearm-resurface' "$armout" >/dev/null \
+    || fail "an unchanged queue sequence emitted a recovery wake: $(cat "$armout")"
+  case "$(cat "$state/.watcher-down")" in
+    announced:downtime:"$generation") ;;
+    *) fail "an ordinary start rewrote the announced episode: $(cat "$state/.watcher-down")" ;;
+  esac
+  grep "$(printf '\tcheck\tinbox:fixture\t')" "$state/.wake-queue" >/dev/null \
+    || fail "an ordinary start consumed the announced-but-undrained row"
+  kill -TERM "$ARM_PID" 2>/dev/null || true
+  wait "$ARM_PID" 2>/dev/null || true
+  pass "watch-arm: an announced episode with an unchanged queue sequence stays announced across an ordinary start"
+}
+
+# A row that arrived after the announcement advances the durable sequence, and
+# only that progress may reopen the episode: exactly one recovery wake, and the
+# start after it is idempotent again while the row is still undrained.
+test_announced_episode_reopens_on_queue_sequence_progress() {
+  local dir home state fakebin armout second_out generation reopened
+  dir=$(make_case announced-sequence-progress)
+  home="$dir/home"
+  state="$dir/state"
+  fakebin="$dir/fakebin"
+  armout="$dir/arm.out"
+  second_out="$dir/second-arm.out"
+  mkdir -p "$home/data"
+
+  append_wake "$state" check inbox:fixture 'check: announced fixture row' \
+    || fail "could not queue the announced fixture wake"
+  FM_STATE_OVERRIDE="$state" bash -c '. "$1"; fm_recovery_marker_arm_check "$2"' \
+    _ "$ROOT/bin/fm-wake-lib.sh" "$state/.watcher-down" \
+    || fail "could not announce the queued fixture episode"
+  generation=$(recovery_marker_generation "$state/.watcher-down")
+  append_unannounced_wake "$state" check inbox:late 'check: row that arrived after the announcement' \
+    || fail "could not append the post-announcement row"
+
+  start_rearm_arm "$home" "$state" "$fakebin" "$armout"
+  wait_for_exit "$ARM_PID" "$REARM_EXIT_POLLS" \
+    || fail "a row appended after the announcement was not surfaced on the next start"
+  [ "$(grep -c -F 'check: rearm-resurface' "$armout")" -eq 1 ] \
+    || fail "the advanced queue sequence emitted more than one recovery wake: $(cat "$armout")"
+  reopened=$(recovery_marker_generation "$state/.watcher-down")
+  [ -n "$reopened" ] && [ "$reopened" != "$generation" ] \
+    || fail "the advanced queue sequence did not open a fresh episode: $(cat "$state/.watcher-down")"
+  grep "$(printf '\tcheck\tinbox:late\t')" "$state/.wake-queue" >/dev/null \
+    || fail "the post-announcement row was not durable when recovery surfaced"
+
+  start_rearm_arm "$home" "$state" "$fakebin" "$second_out"
+  is_live_non_zombie "$ARM_PID" \
+    || fail "the start after a reopen surfaced the still-undrained rows again: $(cat "$second_out")"
+  ! grep -F 'check: rearm-resurface' "$second_out" >/dev/null \
+    || fail "the start after a reopen emitted a repeated recovery wake: $(cat "$second_out")"
+  kill -TERM "$ARM_PID" 2>/dev/null || true
+  wait "$ARM_PID" 2>/dev/null || true
+  pass "watch-arm: a queue sequence advanced past the announcement reopens the episode exactly once"
+}
+
+# State written before the announcement record existed has no recorded
+# sequence. That is unknown rather than "no progress": it allows exactly one
+# reopen, which records the sequence so the following start is idempotent.
+test_announced_episode_without_sequence_record_reopens_once() {
+  local dir state generation first second
+  dir=$(make_case announced-missing-sequence-record)
+  state="$dir/state"
+
+  append_wake "$state" check inbox:fixture 'check: legacy announced fixture row' \
+    || fail "could not queue the legacy fixture wake"
+  FM_STATE_OVERRIDE="$state" bash -c '. "$1"; fm_recovery_marker_arm_check "$2"' \
+    _ "$ROOT/bin/fm-wake-lib.sh" "$state/.watcher-down" \
+    || fail "could not announce the queued fixture episode"
+  rm -f "$state/.watcher-down.announced-seq"
+
+  FM_STATE_OVERRIDE="$state" bash -c '. "$1"; fm_recovery_marker_reopen_announced "$2"' \
+    _ "$ROOT/bin/fm-wake-lib.sh" "$state/.watcher-down" \
+    || fail "an unknown announcement record could not reopen the announced episode"
+  case "$(cat "$state/.watcher-down" 2>/dev/null || true)" in
+    pending:downtime:*) ;;
+    *) fail "the unknown announcement record did not reopen the episode: $(cat "$state/.watcher-down")" ;;
+  esac
+  [ "$(cat "$state/.watcher-down.announced-seq" 2>/dev/null || true)" = "$(cat "$state/.wake-queue.seq")" ] \
+    || fail "the single reopen did not record the current queue sequence"
+
+  FM_STATE_OVERRIDE="$state" bash -c '. "$1"; fm_recovery_marker_arm_check "$2"' \
+    _ "$ROOT/bin/fm-wake-lib.sh" "$state/.watcher-down" \
+    || fail "could not re-announce the reopened fixture episode"
+  first=$(cat "$state/.watcher-down")
+  generation=$(recovery_marker_generation "$state/.watcher-down")
+  case "$first" in
+    announced:downtime:"$generation") ;;
+    *) fail "re-announced episode has the wrong shape: $first" ;;
+  esac
+  FM_STATE_OVERRIDE="$state" bash -c '. "$1"; fm_recovery_marker_reopen_announced "$2"' \
+    _ "$ROOT/bin/fm-wake-lib.sh" "$state/.watcher-down" \
+    || fail "the second reopen after an unknown record could not run"
+  second=$(cat "$state/.watcher-down")
+  [ "$second" = "$first" ] \
+    || fail "a recorded sequence reopened again without progress: $second"
+  pass "watch-arm: a missing announcement sequence record reopens once and then stays idempotent"
 }
 
 test_append_wakes_handling_successor() {
@@ -1794,10 +1948,12 @@ test_handling_delivered_rejects_a_superseded_generation() {
     announced:downtime:"$first") ;;
     *) fail "announced episode has the wrong shape: $(cat "$state/.watcher-down")" ;;
   esac
-  # Reopening mints a fresh generation only when unrecovered work is queued:
-  # an announced episode with an empty queue must survive untouched, so queue
-  # one wake and re-announce first. Without this the reopen below is a no-op
-  # by design (no idle churn) and the fresh-generation assertion below fails.
+  # Reopening mints a fresh generation only when the durable queue advanced past
+  # the sequence the announcement recorded: an announced episode whose row is
+  # merely still undrained must survive untouched, so queue and re-announce one
+  # wake first, then append the row that arrived after that announcement.
+  # Without this the reopen below is a no-op by design (no idle churn) and the
+  # fresh-generation assertion below fails.
   append_wake "$state" check inbox:fixture 'check: manual-restart churn fixture' \
     || fail "could not queue the fixture wake for the manual restart"
   FM_STATE_OVERRIDE="$state" bash -c '. "$1"; fm_recovery_marker_arm_check "$2"' \
@@ -1808,6 +1964,8 @@ test_handling_delivered_rejects_a_superseded_generation() {
     announced:downtime:"$first") ;;
     *) fail "queued episode has the wrong shape: $(cat "$state/.watcher-down")" ;;
   esac
+  append_unannounced_wake "$state" check inbox:restart 'check: row that arrived after the announcement' \
+    || fail "could not append the post-announcement row for the manual restart"
   FM_STATE_OVERRIDE="$state" bash -c '. "$1"; fm_recovery_marker_reopen_announced "$2"' \
     _ "$ROOT/bin/fm-wake-lib.sh" "$state/.watcher-down" \
     || fail "a manual arm start could not reopen the announced episode"
@@ -1987,6 +2145,9 @@ test_restart_preserves_recovery_across_reused_pid_lock
 test_markerless_legacy_queue_is_recovered_on_arm
 test_idle_lavish_source_stays_quiet_until_result
 test_append_wakes_live_announced_watcher
+test_announced_episode_with_undrained_queue_stays_announced
+test_announced_episode_reopens_on_queue_sequence_progress
+test_announced_episode_without_sequence_record_reopens_once
 test_handling_window_close_keeps_the_acknowledgement_valid
 test_moved_generation_acknowledgement_is_self_healing
 test_downtime_marker_does_not_follow_symlink
