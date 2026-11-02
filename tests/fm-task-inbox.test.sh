@@ -890,10 +890,11 @@ test_watcher_rerings_idle_pane_quietly() {
 }
 
 # A fresh process for each check proves the busy budget survives watcher restarts.
-busy_steer_check() {  # <case-dir> [capture] [busy-max]
+busy_steer_check() {  # <case-dir> [capture] [busy-max] [busy-turn-max]
   PATH="$1/fakebin:$PATH" FM_STATE_OVERRIDE="$1/state" FM_SEND_LOG="$1/send.log" \
     FM_FAKE_TMUX_CAPTURE="${2:-$1/busy.capture}" FM_BUSY_REGEX=BUSYTOKEN \
     FM_TASK_INBOX_GRACE_SECS=0 FM_TASK_INBOX_BUSY_MAX="${3-2}" \
+    FM_BUSY_TURN_MAX_SECS="${4-0}" \
     bash -c '. "$1" && inbox_steer_check sess:fm-t1 t1' _ "$WATCH" > "$1/check.out" 2>&1
 }
 
@@ -1026,6 +1027,34 @@ test_watcher_nonbusy_reset_failure_escalates_once() {
   grep -q 'Firstmate instruction waiting' "$dir/send.log" || fail "$mode repair did not restore delivery"
   [ "$(cut -f1 "$dir/state/t1.inbox/.ring-state")" = "${rec##*/}" ] || fail "$mode repair lost the delivery ladder"
   pass "watcher: persistent $mode busy-reset failure escalates once and later instructions still deliver"
+}
+
+# A busy pane is ordinary active work: the poll-count budget alone must never
+# turn it into a wedge. The completed-turn bound (BUSY_TURN_MAX_SECS) and a
+# status-declared wait are the evidence that a busy turn is expected; only a
+# busy turn with neither may surface as stuck.
+test_watcher_busy_turn_age_governs_stuck_escalation() {
+  local dir
+  dir=$(busy_case busy-turn-age)
+  busy_steer_check "$dir" "$dir/busy.capture" 2 3600
+  busy_steer_check "$dir" "$dir/busy.capture" 2 3600
+  [ ! -s "$dir/state/.wake-queue" ] \
+    || fail "a busy poll during an active turn escalated on poll count alone:"$'\n'"$(cat "$dir/state/.wake-queue")"
+  # The worker declared the wait behind the busy turn; even an over-age turn
+  # must not turn that declaration into a stuck-busy alarm.
+  printf 'paused [at=1]: waiting on an external command (3 min)\n' > "$dir/state/t1.status"
+  touch -t 202001010000 "$dir/state/t1.meta"
+  busy_steer_check "$dir" "$dir/busy.capture" 2 3600
+  busy_steer_check "$dir" "$dir/busy.capture" 2 3600
+  [ ! -s "$dir/state/.wake-queue" ] \
+    || fail "a declared wait was escalated as stuck-busy:"$'\n'"$(cat "$dir/state/.wake-queue")"
+  # No declaration and no completed turn inside the bound: the real wedge.
+  rm -f "$dir/state/t1.status"
+  busy_steer_check "$dir" "$dir/busy.capture" 2 3600
+  grep -q 'stuck-busy after' "$dir/state/.wake-queue" 2>/dev/null \
+    || fail "an over-age busy turn with no declaration never escalated"
+  [ -f "$dir/state/t1.inbox/001.msg" ] || fail "busy escalation lost the steer"
+  pass "watcher: busy escalation requires a crossed turn bound and no declared wait"
 }
 
 test_watcher_busy_limit_validation() {
@@ -1399,6 +1428,7 @@ test_watcher_successor_busy_reset_failure_surfaces idle
 test_watcher_successor_busy_reset_failure_surfaces busy
 test_watcher_nonbusy_reset_failure_escalates_once idle
 test_watcher_nonbusy_reset_failure_escalates_once protected
+test_watcher_busy_turn_age_governs_stuck_escalation
 test_watcher_busy_limit_validation 999999999999999999999999999999 2
 test_watcher_busy_limit_validation 1000000000 2
 test_watcher_busy_limit_validation 0 2
