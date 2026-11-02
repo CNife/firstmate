@@ -684,10 +684,24 @@ inbox_steer_check() {  # <window> <task>
     if ! count=$(fm_task_inbox_record_busy "$STATE" "$task" "$rec"); then
       [ -f "$rec" ] || return 0
       reason="stale: $w (steering-inbox busy bookkeeping unwritable: ${rec%/*}/.busy-state cannot be written while $rec stays unhandled; inspect the inbox directory)"
-    elif [ "$count" -ge "$(fm_task_inbox_busy_max)" ]; then
-      reason="stale: $w (unread firstmate instruction: stuck-busy after $count consecutive busy-deferred due doorbells; $rec stays unhandled and no doorbell was typed; inspect the worker)"
-    else
+    elif [ "$count" -lt "$(fm_task_inbox_busy_max)" ]; then
       return 0
+    elif status_is_paused_or_captain_held "$(status_declared_wait_line "$STATE/$task.status")"; then
+      # The worker declared the wait that keeps it busy, so the busy verdict is
+      # the expected shape of that wait. The pause cadence already bounds how
+      # long such a worker may stay quiet; a doorbell queued behind it must not
+      # turn the declaration into a wedge.
+      return 0
+    elif ! busy_turn_over_age "$task"; then
+      # A busy verdict alone is ordinary active work: the worker's turn is
+      # running and the doorbell is queued behind it, exactly as it would be
+      # behind any other turn. Only the completed-turn bound that already
+      # governs every busy pane (BUSY_TURN_MAX_SECS, via busy_turn_over_age)
+      # may turn a busy inbox into an alarm, so a turn that is still making
+      # progress never escalates on poll count alone.
+      return 0
+    else
+      reason="stale: $w (unread firstmate instruction: stuck-busy after $count consecutive busy-deferred due doorbells and no completed turn within ${BUSY_TURN_MAX_SECS}s; $rec stays unhandled and no doorbell was typed; inspect the worker)"
     fi
     verb=escalate
   elif [ "$verb" != retry ] && ! fm_task_inbox_clear_busy "$STATE" "$task"; then
@@ -3314,6 +3328,29 @@ unknown_alive_progressing() {  # <task>
   return "$rc"
 }
 
+# 0 when the delivered-surface marker still covers the window task's whole
+# status log AND delivery is recent: the status-signal path presented its latest
+# captain-relevant event to firstmate, so a pane-stale alarm for the same log
+# would only repeat what was just delivered. The marker advances only when a
+# status was actually surfaced (mark_surfaced), while a benign absorb advances
+# the wake-scan position alone - that distinction is why this asks the surface
+# marker rather than the classified position. The age bound keeps this a
+# duplicate filter rather than a permanent mute: once the delivery is older than
+# the wedge threshold, a repeated pane alarm is the reminder again.
+stale_status_already_surfaced() {  # <task>
+  local task=$1 f size marker
+  [ -n "$task" ] || return 1
+  f="$STATE/$task.status"
+  [ -f "$f" ] && [ -r "$f" ] && [ ! -L "$f" ] || return 1
+  size=$(_fm_status_file_size "$f") || return 1
+  size=${size//[[:space:]]/}
+  case "$size" in ''|*[!0-9]*) return 1 ;; esac
+  [ "$size" -gt 0 ] || return 1
+  marker="$STATE/.hb-surfaced-$task"
+  [ "$(hb_surfaced_offset "$task")" -eq "$size" ] || return 1
+  [ "$(age_of "$marker")" -lt "$STALE_ESCALATE_SECS" ]
+}
+
 # Check and heartbeat cadence must survive actionable exits and restarts: the
 # watcher may be relaunched before in-memory counters reach their threshold on a
 # busy fleet. Persist the schedule as file mtimes instead.
@@ -4799,6 +4836,17 @@ EOF
               wedge_episode_end "$key" 0 1
               clear_write_tracking "$key"
               triage_log "absorbed stale (open captain call already surfaced for this status): $w"
+            elif stale_status_already_surfaced "$task"; then
+              # The status-signal path already presented this exact log to
+              # firstmate, so a pane-stale alarm would only repeat it. The idle
+              # timer still starts, so a pane that stays quiet behind a
+              # delivered line escalates through the wedge ladder later.
+              printf '%s' "$h" > "$sf"
+              # Pre-cap shape kept the count here (keep-count contract).
+              wedge_episode_end "$key" 0 1
+              date +%s > "$ssf"
+              clear_write_tracking "$key"
+              triage_log "absorbed stale (captain-relevant status already surfaced): $w"
             else
               stale_reason=$(stale_reason_naming_dialog "stale: $w" "$dialog")
               fm_wake_append stale "$w" "$stale_reason" || exit 1
