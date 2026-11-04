@@ -3575,11 +3575,24 @@ age_of() {  # seconds since file mtime; "due immediately" if missing
 # when the only bytes it grew past the classified offset are this home's own
 # bookkeeping appends; fm_wake_signal_seen_current (bin/fm-wake-lib.sh) owns that
 # rule and every other signature change still reads as unreported.
-# Pure read: prints one "<seen-file>\t<sig>\t<file>" line per changed file.
+# Collapse the residue a finished task's shutdown leaves behind, so it is never
+# read as an event: teardown removes a task's .meta, .status and its turn-end
+# marker, then the worker process it just stopped runs its harness shutdown path
+# once more and touches state/<id>.turn-ended again. Nothing will ever consume
+# that marker - the task it names is archived - and with no .meta to make it a
+# live task the scan reads it as a bare turn-end with no provably working crew,
+# which is exactly the actionable-shaped wake it surfaced twice in the reported
+# incident, and it would surface again for a later task reusing the id. A marker
+# is live only while its task still has a .meta or .status record; anything else
+# is removed instead of reported, at the same point the report decision is made.
+# The swallowed-finish protection is untouched: a live task always has its .meta,
+# so its marker keeps surfacing.
+# Pure read apart from dropping such a dead marker: prints one
+# "<seen-file>\t<sig>\t<file>" line per changed file.
 # The caller records reported state only after surfacing or intentional absorption,
 # and commits a status classification position only after a successful span read.
 scan_signals() {
-  local f sig sf exclude
+  local f sig sf exclude base task
   # A remote mate's own parent channel is not a self-home task status log; the
   # home-shape-aware exclusion and its precedent live in
   # status_scan_parent_channel_exclude (fm-classify-lib.sh).
@@ -3589,6 +3602,18 @@ scan_signals() {
     if [ ! -e "$f" ]; then
       case "$f" in *.status) [ -L "$f" ] || continue ;; *) continue ;; esac
     fi
+    case "$f" in
+      *.turn-ended)
+        base=${f##*/}
+        task=${base%.turn-ended}
+        if [ -n "$task" ] \
+          && [ ! -e "$STATE/$task.meta" ] && [ ! -L "$STATE/$task.meta" ] \
+          && [ ! -e "$STATE/$task.status" ] && [ ! -L "$STATE/$task.status" ]; then
+          rm -f -- "$f"
+          continue
+        fi
+        ;;
+    esac
     sig=$(fm_wake_signal_sig "$f") || continue
     [ -n "$sig" ] || continue
     sf=$(fm_wake_signal_seen_path "$STATE" "$f")
