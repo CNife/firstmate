@@ -7,6 +7,7 @@
 # a real fm-watch.sh subprocess to assert the behavioral contract:
 # provably-working no-verb wakes absorbed (no exit, no queue entry, suppressor
 # advanced, beacon fresh), stopped-crew no-verb wakes surfaced (queue + exit),
+# turn-end markers for archived tasks absorbed instead of surfaced,
 # provably-working stale panes absorbed-then-escalated past the threshold,
 # terminal-looking stale status lines overridden by an active run, the heartbeat
 # backstop fail-safe, and afk coherence (no double-triage while the away-mode
@@ -838,6 +839,8 @@ test_provably_working_signal_absorbed() {
 test_turn_ended_provably_working_absorbed() {
   local dir state fakebin out pid
   dir=$(make_case turn-ended-working); state="$dir/state"; fakebin="$dir/fakebin"; out="$dir/watch.out"
+  # A live task always has its spawn record; the marker alone is not a task.
+  printf 'kind=ship\n' > "$state/task.meta"
   : > "$state/task.turn-ended"
   # A busy pane is the second form of positive evidence (covers a queued
   # continuation right after the turn-end).
@@ -862,6 +865,9 @@ test_turn_ended_not_working_surfaced() {
   local dir state fakebin out drain_out pid
   dir=$(make_case turn-ended-stopped); state="$dir/state"; fakebin="$dir/fakebin"
   out="$dir/watch.out"; drain_out="$dir/drain.out"
+  # A live task keeps its spawn record after any teardown; only the marker and
+  # its .status can be absent when the crew finished without writing a status.
+  printf 'kind=ship\n' > "$state/task.meta"
   : > "$state/task.turn-ended"
   # No running pipeline, no busy pane: the crew has stopped (e.g. it finished via
   # an interactive menu and wrote no done: status). Default unknown verdict.
@@ -873,6 +879,49 @@ test_turn_ended_not_working_surfaced() {
   FM_STATE_OVERRIDE="$state" "$DRAIN" > "$drain_out" 2>/dev/null || fail "drain after the surfaced turn-end failed"
   grep "$(printf '\tsignal\t')" "$drain_out" | grep -F "$state/task.turn-ended" >/dev/null || fail "surfaced turn-end was not queued"
   pass "a bare turn-end whose crew is not provably working is surfaced (the swallowed-finish fix)"
+}
+
+# --- a turn-end marker for a task that no longer exists is not an event -------
+# Teardown removes state/<id>.meta, state/<id>.status and the marker itself, then
+# the worker process it just stopped runs its harness shutdown path once more and
+# touches state/<id>.turn-ended again. Nothing will ever consume that marker: the
+# task it names is archived. Read as an ordinary unreported signal it is a bare
+# turn-end with no provably working crew, so it surfaced a wake for finished work
+# (the reported duplicate) and would surface one again for a later task reusing
+# the id. A marker is live only while its task still has a record.
+
+test_orphan_turn_end_marker_absorbed() {
+  local dir state fakebin out pid
+  dir=$(make_case orphan-turn-end); state="$dir/state"; fakebin="$dir/fakebin"; out="$dir/watch.out"
+  # The reported shape: a live task reported its turn, teardown removed every
+  # record of it, and the shutdown hook re-created the marker a moment later.
+  printf 'kind=ship\n' > "$state/task.meta"
+  printf 'working: cleanup\n' > "$state/task.status"
+  : > "$state/task.turn-ended"
+  rm -f "$state/task.meta" "$state/task.status" "$state/task.turn-ended" \
+    "$state/.seen-task_status" "$state/.seen-task_turn-ended"
+  sleep 1
+  : > "$state/task.turn-ended"
+  export FM_FAKE_CREW_STATE='state: unknown · source: none · no current-state source available'
+  watch_bg "$state" "$fakebin" "$out"
+  pid=$!
+  if ! wait_poll_cycle "$state" "$pid"; then
+    reap "$pid"; fail "watcher exited for a turn-end marker whose task record is gone: $(cat "$out")"
+  fi
+  [ ! -s "$out" ] || { reap "$pid"; fail "an orphan turn-end printed a wake reason: $(cat "$out")"; }
+  [ ! -s "$state/.wake-queue" ] || { reap "$pid"; fail "an orphan turn-end enqueued a durable wake record"; }
+  # A later write to the same orphan marker is still not an event: an mtime
+  # change alone must never re-report it.
+  sleep 1
+  : > "$state/task.turn-ended"
+  if ! wait_poll_cycle "$state" "$pid"; then
+    reap "$pid"; fail "watcher exited when an orphan turn-end marker changed: $(cat "$out")"
+  fi
+  [ ! -s "$out" ] || { reap "$pid"; fail "a rewritten orphan turn-end printed a wake reason: $(cat "$out")"; }
+  [ ! -s "$state/.wake-queue" ] || { reap "$pid"; fail "a rewritten orphan turn-end enqueued a durable wake record"; }
+  reap "$pid"
+  unset FM_FAKE_CREW_STATE
+  pass "a turn-end marker with no task record is absorbed, including a later rewrite"
 }
 
 # --- bare turn-end, unverifiable harness: pane churn is the third proof --------
@@ -4165,6 +4214,7 @@ fm_test_run \
   test_provably_working_signal_absorbed \
   test_turn_ended_provably_working_absorbed \
   test_turn_ended_not_working_surfaced \
+  test_orphan_turn_end_marker_absorbed \
   test_turn_ended_churning_pane_absorbed \
   test_turn_ended_churn_resets_prior_stale_classification \
   test_turn_ended_churn_resets_wedge_state_before_stale_poll \
