@@ -4430,6 +4430,10 @@ resurface_after_downtime() {
 while :; do
   PR_DEGRADED_WATCH_ENABLED=0
   [ ! -e "$CONFIG/pr-degraded-watch" ] || PR_DEGRADED_WATCH_ENABLED=1
+  # Set by the merged-poll branch when it retires a poll whose outcome is
+  # already on the supervisor's record. The sweep's end owns the one notice that
+  # closes that cycle; it never outlives the iteration that absorbed the result.
+  absorbed_merged_poll=
   # Native Codex may tear down the async hook and its watchdog together.
   # fm-codex-stop-park.sh owns this optional identity binding. Self-expiry
   # closes the normal recovery generation and lets the arm/host exit too.
@@ -4729,6 +4733,15 @@ EOF
           # waits on a teardown; the tick reports its outcome.
           if [ "$FM_MERGE_OUTCOME_ALREADY_RECORDED" = true ]; then
             triage_log "absorbed duplicate merged PR poll result for $id"
+            # The outcome is already on the supervisor's record, so this cycle
+            # reports nothing for it. Hand the rest of the sweep to the remaining
+            # checks - a sibling check's own wake ends the cycle as usual - and
+            # let the sweep's end close it, because the poll retired here never
+            # produces another observation to watch. Only a poll that is really
+            # gone is claimed: a deferred retirement leaves it armed for the next
+            # interval, so the cycle goes on watching instead of announcing a
+            # close it cannot prove.
+            [ -e "$STATE/$id.check.sh" ] || absorbed_merged_poll="$id $url"
             continue
           fi
           wake "$reason"
@@ -5326,6 +5339,14 @@ EOF
       echo $(( $(cat "$STATE/.heartbeat-streak" 2>/dev/null || echo 0) + 1 )) > "$STATE/.heartbeat-streak"
       triage_log "absorbed heartbeat (no captain-relevant change)"
     fi
+  fi
+
+  # A cycle that absorbed an already-recorded merged poll retired it and has
+  # nothing left to watch for it, so it ends here with one notice instead of
+  # polling a retired check forever: a cycle that ends with no actionable line is
+  # a watcher failure to every arm and adapter, and this is not one.
+  if [ -n "$absorbed_merged_poll" ]; then
+    wake "check: pr-poll-retired: $absorbed_merged_poll (merged outcome already recorded)"
   fi
 
   # Terminal wait: a bounded native-event wait for push-capable homes (herdr, rex),
