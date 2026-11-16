@@ -4288,6 +4288,48 @@ test_merged_poll_reregistration_after_notification_is_absorbed() {
   pass "a repeat identical merged poll for an already-notified task is absorbed, never queued as a main-blocking row"
 }
 
+# The case above hands the absorbed cycle to a sibling check, which ends it with
+# its own wake. A cycle with nothing else due has to close on the retirement
+# itself: absorbing retires the poll, so nothing it watched is left to report,
+# and a cycle that keeps polling a retired check runs until its bound instead of
+# finishing.
+test_absorbed_reregistration_closes_its_cycle() {
+  local dir state rc first out
+  dir=$(make_case merged-reregistration-closes)
+  state="$dir/home/state"
+  write_poll_meta "$state" task-a https://github.com/o/r/pull/1
+  seed_canonical_poll "$dir" task-a https://github.com/o/r/pull/1
+
+  set +e
+  FM_TEST_GH_STATE=MERGED run_watcher_bounded "$dir/home" "$dir/fakebin" > "$dir/watch-1.out" 2> "$dir/watch-1.err"
+  rc=$?
+  set -e
+  [ "$rc" -eq 0 ] || fail "first merged watcher cycle failed: $(cat "$dir/watch-1.err")"
+  first=$(cat "$dir/watch-1.out")
+  case "$first" in check:*task-a.check.sh:*merged) ;; *) fail "first merge confirmation was not delivered: $first" ;; esac
+  ack_watcher_cycle "$state" || fail "first merge confirmation acknowledgement failed"
+  assert_poll_absent "$state" task-a
+
+  # Re-registration with no other check registered: the only thing that could
+  # end this cycle after the absorbed duplicate is the retirement notice itself.
+  seed_canonical_poll "$dir" task-a https://github.com/o/r/pull/1
+  rm -f "$state/.last-check"
+
+  set +e
+  FM_TEST_GH_STATE=MERGED run_watcher_bounded "$dir/home" "$dir/fakebin" > "$dir/watch-2.out" 2> "$dir/watch-2.err"
+  rc=$?
+  set -e
+  [ "$rc" -eq 0 ] || fail "the absorbed duplicate left its cycle running to the bound: $(cat "$dir/watch-2.err")"
+  out=$(cat "$dir/watch-2.out")
+  [ "$out" = 'check: pr-poll-retired: task-a https://github.com/o/r/pull/1 (merged outcome already recorded)' ] \
+    || fail "the absorbed duplicate did not close its cycle with the retirement notice: $out"
+  ! grep -F 'task-a.check.sh: merged' "$dir/watch-2.out" >/dev/null \
+    || fail "the absorbed duplicate repeated the merge outcome: $out"
+  [ ! -s "$state/.wake-queue" ] \
+    || fail "the absorbed duplicate queued a second outcome row: $(cat "$state/.wake-queue")"
+  pass "an absorbed duplicate merged poll closes its cycle once, without repeating the outcome"
+}
+
 # The captain merging a PR himself on the forge is the same outcome as a merge
 # this home performed: bin/fm-merge-outcome-lib.sh carries both to the parent on
 # the one reply channel, so no second watch path exists for the captain's case.
@@ -5724,6 +5766,7 @@ test_gerrit_ready_gate_reads_the_published_tree
 test_gerrit_nm_ready_gate_requires_recovered_custody
 test_merged_poll_retires_once
 test_merged_poll_reregistration_after_notification_is_absorbed
+test_absorbed_reregistration_closes_its_cycle
 test_merged_poll_retries_a_failed_upward_report
 test_self_merged_lane_is_still_cleaned_up_by_the_poll
 test_merged_poll_stays_armed_when_cleanup_queue_fails
