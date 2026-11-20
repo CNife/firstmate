@@ -11,6 +11,7 @@ In this document, an arm is one run of `bin/fm-watch-arm.sh`, which starts a wat
 | --- | --- |
 | Which component re-arms the watcher on each harness | [Ownership](#ownership) |
 | What happens between an actionable close and the wake reaching the model | [Actionable wake ordering](#actionable-wake-ordering) |
+| How a repeated unchanged observation is kept to one record | [One record per unchanged observation](#one-record-per-unchanged-observation) |
 | How a watcher-downtime episode is announced and retired | [Recovery episode acknowledgement](#recovery-episode-acknowledgement) |
 | How each actor consumes the wake queue | [Per-actor acknowledgement](#per-actor-acknowledgement) |
 | What `bin/fm-watch-arm.sh` guarantees about each cycle | [Arm-layer cycle contract](#arm-layer-cycle-contract) |
@@ -205,12 +206,36 @@ A handling successor does not re-announce the predecessor-delivered wake while i
 It enters its poll loop immediately and keeps scanning signals, stale panes, and checks.
 An external durable append still republishes that episode as pending downtime, so the successor surfaces it whether the prior handling turn is still running or has acknowledged its rows.
 The append numbers past every queued row, so a lost or malformed sequence counter cannot let an outstanding acknowledgement consume it.
-Once those rows are acknowledged, a later append that repeats one byte for byte still opens a new recovery generation, which the successor recovers.
+Once those rows are acknowledged, a later append that repeats one byte for byte still opens a new recovery generation, which the successor recovers, unless it lands inside the unchanged-observation window below.
 Notification never consumes rows; sequence-bound, per-actor acknowledgement remains the owner of consumption.
 After the supervision host finishes a handled turn, it settles the successor handoff under the durable-queue and recovery-marker locks.
 Any row left for main then becomes a recoverable downtime episode, including one appended after the predecessor closed but before the successor initialized or the host confirmed its handoff.
 The successor closes once with the recovery wake only while that row is still queued; this is how a captain inbox note reaches main during handling-successor startup or while the host is parked on the handled wake's successor.
 When the host instead hands the accepted close back to main and leaves that successor running, it republishes the episode as announced downtime, because the close it hands back is that episode's delivery; the successor therefore does not announce it again, while a later durable append still opens a pending episode it recovers.
+
+### One record per unchanged observation
+
+A wake exists to report that something changed, so an observation that has not changed is reported once and then stays silent.
+The queue carries that as one invariant instead of a per-path fix: a `check` append whose key and payload both match one already published inside the window returns without recording a sequence, publishing recovery evidence, or writing a row, and `FM_WAKE_APPEND_OUTCOME` reports `suppressed` so a publisher that cares can tell the two apart.
+The window is `FM_WAKE_DEDUPE_WINDOW_SECS`, 900 seconds by default and off at 0.
+It is measured from the first published occurrence and never refreshed by later ones, so a continuously repeating observation still reaches firstmate once per window rather than being muted for as long as it repeats.
+A publisher that retracts its row must call `fm_wake_dedupe_forget_locked` for it, because an append that never reached the supervisor must not silence the retry; `bin/fm-mail.sh` does this when it rolls a wake back.
+`bin/fm-wake-lib.sh`'s `fm_wake_append_locked` is the single owner of which kinds the invariant covers and why the others are exempt.
+In short: `check` payloads are the observation itself, while `stale` and `signal` payloads are pointers to state their publishers already track a change detector for - a replacement declared wait re-surfaces with a byte-identical `stale: <window>` row, and a new turn-end re-fires with a byte-identical `signal:` row, so deduping either on text alone would silence new events.
+`heartbeat` repetition is the liveness cadence itself, and a guarded append carries its publisher's own predicate; process-event replay depends on that second exemption, because an unhandled result must stay re-announceable ([`bin/fm-procevent.sh`](../bin/fm-procevent.sh)'s header owns that path).
+
+Suppression is only half the rule, because publishing nothing is worthless if the consuming path reports anyway.
+Every consumption point - a watcher cycle that appends a `check` row and then delivers that reason, or a subprocess that prints an `actionable:`/`contribution-wake:` line its caller turns into a wake - delivers only when its own append published, which `fm_wake_append_published` reports from `FM_WAKE_APPEND_OUTCOME`.
+A suppressed observation therefore never costs a supervision turn, and the cycle keeps polling instead of exiting on a duplicate it did not publish.
+
+A wake that travels outside the queue must dedupe on the same ledger, or the two channels together still repeat one event.
+`check: rearm-resurface` is that case: it is delivered directly, never appended, so `fm_wake_delivery_once` runs the same window over the same ledger before it is delivered.
+Its identity is the recovery episode, the durable queue sequence that episode covers, the supervision session the wake would reach, and which evidence started the episode, so the key is `rearm-resurface:<generation>:<queue-sequence>:<session>:<source>` rather than the reason text.
+The episode and sequence are what "an unchanged recovery" means: a close that reuses the generation (...:handling to pending downtime to announced downtime on that generation) announces once per window instead of once per supervision cycle, which is what an uninterrupted recovery loop looks like, while a transition that mints a new generation or a durable append that advances the queue sequence announces immediately.
+The session is `state/.lock`'s line 1, because an announcement is news only to the session that received it: a replacement session has been told nothing, so a delivery that died with its predecessor is made again rather than muted for the rest of the window.
+The source is `reclaimed` when this cycle had to reclaim a stale supervision lock and `resumed` when the marker alone resumed the episode, because a reclaimed lock is evidence that a cycle died rather than finished.
+A broken chain outranks all of it: successive cycles that each hand a wake back are one conversation with the supervisor and announce once, while a cycle that inherits an interrupted chain - an arm signal, a failed cycle, or no record at all in `state/.watch-cycle-exits.log` - announces at once, because whoever inherits the episode has been told nothing ([Cycle exit log](#cycle-exit-log) owns that ledger).
+So a genuinely new episode is never muted, including work that arrives during a handling episode and therefore reuses its generation, and the recovery cases in [`tests/fm-watch-arm.test.sh`](../tests/fm-watch-arm.test.sh) stay the criterion.
 
 ### Manual recovery and other harnesses
 
@@ -244,6 +269,7 @@ Only a queue sequence strictly past the recorded one reopens the episode as a fr
 A missing or unreadable record - state written before this rule, or a lost file - allows exactly one reopen, which records the sequence so the following start is idempotent again; deleting the record is therefore the whole rollback.
 A Codex foreground checkpoint skips the announced-episode reopen transition, so an already-announced generation stays announced while the checkpoint continues its bounded supervision.
 Its ordinary arm check still announces a never-announced generation, including one made pending by a durable queue append during the checkpoint.
+The direct `check: rearm-resurface` delivery of that announcement is gated by [One record per unchanged observation](#one-record-per-unchanged-observation), so a generation that keeps being announced by successive closes reaches firstmate once per window.
 
 ### Generation reuse
 

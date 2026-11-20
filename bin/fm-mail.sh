@@ -324,6 +324,12 @@ mail_rollback_wake_locked() {
     rm -f -- "$tmp"
     return 1
   fi
+  # Observation record: the row above never reached the supervisor, so its
+  # unchanged-observation window must go too. A surviving record would suppress
+  # this mail's retry for the rest of the window instead of re-waking it.
+  if ! fm_wake_dedupe_forget_locked check "$clean_key" 2>/dev/null; then
+    return 1
+  fi
   # Cursor record: best-effort; a surviving cursor line only means already
   # surfaced, which the heal tolerates.
   if grep -vx -e "$id" "$CURSOR" > "$CURSOR.tmp.$$" 2>/dev/null; then

@@ -359,8 +359,15 @@ report_requires_wake() {  # <state>
 }
 
 queue_result_wake() {  # <state>
+  # The reason is a pointer to the report, not the observation itself, so it
+  # carries the report's own identity: the unchanged-observation window
+  # (docs/watcher-continuity.md "One record per unchanged observation") compares
+  # this payload, and two runs that end in the same report are one unchanged
+  # observation while a different actionable result must still announce itself.
+  local digest=''
+  digest=$(cksum < "$REPORT_FILE" 2>/dev/null | awk '{ print $1 "-" $2 }')
   fm_wake_append check startup-network \
-    "check: startup-network: deferred startup network checks finished ($1); read them with $FM_ROOT/bin/fm-startup-network.sh report" \
+    "check: startup-network: deferred startup network checks finished ($1) report=${digest:-unknown}; read them with $FM_ROOT/bin/fm-startup-network.sh report" \
     || true
 }
 

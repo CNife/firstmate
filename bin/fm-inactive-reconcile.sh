@@ -281,8 +281,12 @@ queue_key_exists() { # <key>
 
 publish_actionable() { # <key> <payload>
   local key=$1 payload=$2
+  # 1 means "already announced": either its row is still queued or the
+  # unchanged-observation window suppressed an identical publish
+  # (docs/watcher-continuity.md "One record per unchanged observation").
   queue_key_exists "$key" && return 1
   fm_wake_append check "$key" "$payload" || return 2
+  fm_wake_append_published || return 1
   printf 'actionable: %s\n' "$payload"
 }
 
