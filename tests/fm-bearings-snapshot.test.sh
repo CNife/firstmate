@@ -1657,8 +1657,9 @@ test_landed_includes_secondmate_home_merges() {
   pass "landed includes secondmate-managed merges alongside main-home merges"
 }
 
-# Recently Landed accepts only the artifact owned by a row's task kind and
-# completion path. Answered captain questions are the negative boundary.
+# Recently Landed accepts a completed delivery of any task kind: a merged PR, a
+# recorded report, or a finished local-only landing. Answered captain questions
+# and reportless rows are the negative boundary.
 test_landed_accepts_only_kind_owned_delivery_artifacts() {
   local home fakebin json main_backlog report_path report_pr
   local keyword_report shipping_report fleet_json created_kind failures=''
@@ -1790,10 +1791,11 @@ EOF
   "$TASKS_AXI_BIN" show discarded-scout --full --file "$main_backlog" \
     | grep -Fxq '  body: discarded' \
     || failures="${failures}discarded scout note was not retained in backlog; "
-  # At the base commit a ship can fall through to a report path, so this
-  # exclusion assertion fails when artifact-kind ownership is not enforced.
-  printf '%s' "$json" | jq -e '.landed | any(.id == "ship-reported-path") | not' >/dev/null \
-    || failures="${failures}reported ship row was listed; "
+  # A recorded report delivers whatever the row's kind, so this inclusion
+  # assertion fails when the report rule still requires a scout kind.
+  printf '%s' "$json" | jq -e \
+    '.landed | any(.id == "ship-reported-path" and .artifact == "data/ship-reported-path/report.md")' >/dev/null \
+    || failures="${failures}reported non-scout delivery was missing; "
   # At the base commit pull-request links render ahead of report links, so this
   # artifact assertion fails by receiving report_pr instead of report_path.
   printf '%s' "$json" | jq -e --arg report_path "$report_path" \
@@ -1821,10 +1823,23 @@ EOF
   printf '%s' "$json" | jq -e --arg report "$shipping_report" \
     '.landed | any(.id == "shipping-scout" and .artifact == $report)' >/dev/null \
     || failures="${failures}longer-word explicit scout kind was lost; "
+  # These fixtures carry more qualifying rows than the default bound, so a
+  # default run must disclose how many of the filtered rows it renders. The
+  # disclosure counted only per-home-capped rows before, which left a single
+  # home whose per-home cap equals the overall cap undisclosed.
+  filtered_n=$(printf '%s' "$json" | jq '.landed | length')
+  default_json=$(run "$home" "$fakebin" --json) || fail "default bearings failed"
+  printf '%s' "$default_json" | jq -e --argjson filtered "$filtered_n" '
+    (.landed | length) == 6
+      and ($filtered > (.landed | length))
+      and ([.omitted[] | select(.surface
+             | startswith("landed showing 6 of \($filtered)")) | .reveal]
+           == ["--all-landed"])
+  ' >/dev/null || failures="${failures}default landed bound hid the rows it dropped; "
   [ -z "$failures" ] || fail "$failures$json"
   [ ! -s "$home/net.log" ] \
     || fail "kind-owned landed selection made a network call: $(cat "$home/net.log")"
-  pass "landed accepts only kind-owned delivery artifacts while answered questions stay out"
+  pass "landed accepts reported deliveries of any kind while answered questions and reportless rows stay out"
 }
 
 test_kind_fallback_matches_tasks_axi_word_boundaries() {
@@ -1869,12 +1884,14 @@ EOF
     (.backlog.records | map({id,kind}) | sort_by(.id)) == ($expected | sort_by(.id))
   ' >/dev/null || fail "snapshot kinds differ from tasks-axi word boundaries: $fleet_json"
   json=$(run "$home" "$fakebin" --json --all-landed) || fail "keyword bearings failed"
+  # Every fixture row records a report, so the kind the producer resolved must
+  # not decide the section: the unresolved kinds land beside the scout kinds.
   printf '%s' "$json" | jq -e --slurpfile expected "$home/expected.jsonl" '
     (.landed | map({id,artifact}) | sort_by(.id)) ==
-      ($expected | map(select(.kind == "scout") | {id,artifact:("data/" + .id + "/report.md")}) | sort_by(.id))
-  ' >/dev/null || fail "keyword scout deliveries differ from producer kinds: $json"
+      ($expected | map({id,artifact:("data/" + .id + "/report.md")}) | sort_by(.id))
+  ' >/dev/null || fail "recorded report deliveries differ from producer rows: $json"
   [ ! -s "$home/net.log" ] || fail "keyword projection made a network call"
-  pass "kind fallback matches tasks-axi word boundaries and preserves scout deliveries"
+  pass "kind fallback matches tasks-axi word boundaries and every recorded report lands"
 }
 
 test_landed_preserves_kindless_v1_summary_reports() {
@@ -1946,7 +1963,7 @@ sparse-a/sparse-a-landed-02'
   printf '%s' "$json" | jq -e '
     (.landed | length) == 6
       and ([.landed[].owner] | unique | length) == 4
-      and ([.omitted[].surface] | any(test("landed showing 6 of 12")))
+      and ([.omitted[].surface] | any(test("landed showing 6 of 16")))
   ' >/dev/null || fail "balanced landed default did not preserve cap disclosure: $json"
   pass "default landed selection balances one dominant home with sparse homes"
 }
