@@ -212,7 +212,11 @@ pr_check_scan() {
     if tmp=$(mktemp "$STATE/.pr-register-refused.XXXXXX"); then
       { printf '%s\n' "$url" > "$tmp" && mv -f -- "$tmp" "$marker"; } || rm -f -- "$tmp"
     fi
-    printf '%s\n' "$line"
+    # Only a published row prints: the watcher turns this stdout line into its
+    # immediate wake, and a suppressed duplicate never reaches the supervisor.
+    if fm_wake_append_published; then
+      printf '%s\n' "$line"
+    fi
   done <<EOF_SCAN
 $candidates
 EOF_SCAN
