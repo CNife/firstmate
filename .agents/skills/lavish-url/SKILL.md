@@ -5,6 +5,7 @@ description: >-
   Use when the captain invokes /lavish-url <url> [--mobile] or asks to review, annotate, or mark up a live or local website page in Lavish.
   Also use on a procevent lavish wake whose source id `bin/fm-lavish-url.sh owns` accepts.
 user-invocable: true
+disable-model-invocation: true
 metadata:
   internal: true
 ---
