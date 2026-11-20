@@ -1156,8 +1156,23 @@ SH
   fi
   PATH="${datebin:+$datebin:}$PATH" append_wake "$state" check "$new_key" "$new_payload"
   if [ "$repeat" = identical ]; then
-    [ "$(head -n 1 "$state/.wake-queue")" = "$inherited_row" ] \
-      || fail "re-append was not byte-identical to the inherited row"
+    # docs/watcher-continuity.md "One record per unchanged observation": an
+    # append identical to one already published inside the window writes no row
+    # and opens no episode, so the successor stays parked instead of repeating
+    # an event firstmate has already been told about.
+    if [ "$phase" = before-ack ]; then
+      FM_STATE_OVERRIDE="$state" "$DRAIN" --ack-through "$sequence" --recovery-generation "$generation" \
+        || fail "the inherited rows could not be acknowledged after the unchanged re-append"
+    fi
+    [ ! -s "$state/.wake-queue" ] \
+      || fail "an unchanged observation re-appended a duplicate row ($phase): $(cat "$state/.wake-queue")"
+    sleep 3
+    is_live_non_zombie "$successor" \
+      || fail "the successor woke for an observation identical to one already delivered ($phase)"
+    kill -TERM "$successor"
+    wait "$successor" 2>/dev/null || true
+    pass "watch-arm: a byte-identical re-append inside the window stays silent $phase ($seq_state counter)"
+    return 0
   fi
   if [ "$phase" = before-ack ]; then
     FM_STATE_OVERRIDE="$state" "$DRAIN" --ack-through "$sequence" --recovery-generation "$generation"
@@ -2115,6 +2130,144 @@ EOF
   pass "watch-arm: the OpenCode arm plugin decides with the shared supervision predicate"
 }
 
+# Recovery-episode announcement happens outside the queue, so the append window
+# never saw it and successive closes republished one episode to firstmate once
+# per supervision cycle: 62 cycles injected 59 byte-identical
+# `check: rearm-resurface` wakes on 2026-11-03. Successive announcements of one
+# generation must now speak once, while a transition that mints a fresh
+# generation is new work and still announces immediately.
+test_recovery_episode_announces_once_per_window() {
+  local dir home state fakebin first_out repeat_out fresh_out generation i
+  dir=$(make_case recovery-episode-window)
+  home="$dir/home"
+  state="$dir/state"
+  fakebin="$dir/fakebin"
+  first_out="$dir/first-arm.out"
+  repeat_out="$dir/repeat-arm.out"
+  fresh_out="$dir/fresh-arm.out"
+  mkdir -p "$home/data"
+
+  printf 'pending:downtime:episode-one.fixture\n' > "$state/.watcher-down"
+  start_rearm_arm "$home" "$state" "$fakebin" "$first_out"
+  wait_for_exit "$ARM_PID" 80 || fail "the first recovery arm did not surface"
+  grep -F 'check: rearm-resurface' "$first_out" >/dev/null \
+    || fail "the pending recovery generation was not announced"
+  generation=$(recovery_marker_generation "$state/.watcher-down")
+
+  # A close republishing the pending episode keeps that generation, so the next
+  # start reports an unchanged episode rather than new downtime.
+  printf 'pending:downtime:%s\n' "$generation" > "$state/.watcher-down"
+  start_rearm_arm "$home" "$state" "$fakebin" "$repeat_out"
+  i=0
+  while [ "$i" -lt 60 ] && is_live_non_zombie "$ARM_PID"; do
+    sleep 0.1
+    i=$((i + 1))
+  done
+  if ! is_live_non_zombie "$ARM_PID"; then
+    wait "$ARM_PID" 2>/dev/null || true
+    fail "an unchanged recovery generation was announced a second time: $(cat "$repeat_out")"
+  fi
+  ! grep -F 'check: rearm-resurface' "$repeat_out" >/dev/null \
+    || fail "an unchanged recovery generation emitted a repeated recovery wake"
+  kill -TERM "$ARM_PID" 2>/dev/null || true
+  wait "$ARM_PID" 2>/dev/null || true
+
+  # A fresh generation is a different episode, so it announces immediately.
+  printf 'pending:downtime:episode-two.fixture\n' > "$state/.watcher-down"
+  start_rearm_arm "$home" "$state" "$fakebin" "$fresh_out"
+  wait_for_exit "$ARM_PID" 80 \
+    || fail "a freshly minted recovery generation was muted by the previous episode's window"
+  grep -F 'check: rearm-resurface' "$fresh_out" >/dev/null \
+    || fail "a fresh recovery episode was not announced"
+  pass "watch-arm: one recovery generation announces once per window while a fresh episode announces immediately"
+}
+
+start_check_sweep_arm() {  # <home> <state> <fakebin> <arm-out>
+  local home=$1 state=$2 fakebin=$3 armout=$4 i=0
+  PATH="$fakebin:$PATH" FM_HOME="$home" FM_STATE_OVERRIDE="$state" \
+    FM_POLL=1 FM_SIGNAL_GRACE=0 FM_CHECK_INTERVAL=0 FM_HEARTBEAT=999999 \
+    FM_ARM_CONFIRM_TIMEOUT="$REARM_CONFIRM_SECONDS" \
+    "$WATCH_ARM" --restart > "$armout" &
+  ARM_PID=$!
+  while [ "$i" -lt "$REARM_REPORT_POLLS" ]; do
+    grep -q '^watcher: started ' "$armout" 2>/dev/null && return 0
+    is_live_non_zombie "$ARM_PID" || return 0
+    sleep 0.05
+    i=$((i + 1))
+  done
+  return 0
+}
+
+# The consumption half of docs/watcher-continuity.md "One record per unchanged
+# observation": a suppressed append must also silence the cycle that made it.
+# Otherwise one unchanged check result still exits the cycle and spends a
+# supervision turn per poll, which is the delivery gap the same storm showed.
+test_unchanged_check_result_wakes_once_per_window() {
+  local dir home state fakebin first_out repeat_out changed_out i rows
+  dir=$(make_case unchanged-check-result)
+  home="$dir/home"
+  state="$dir/state"
+  fakebin="$dir/fakebin"
+  first_out="$dir/first-arm.out"
+  repeat_out="$dir/repeat-arm.out"
+  changed_out="$dir/changed-arm.out"
+  mkdir -p "$home/data"
+  cat > "$state/fixture.check.sh" <<'SH'
+#!/usr/bin/env bash
+printf 'fixture: nothing changed\n'
+SH
+  chmod 0700 "$state/fixture.check.sh"
+  FM_HOME="$home" FM_STATE_OVERRIDE="$state" "$ROOT/bin/fm-check-register.sh" fixture >/dev/null \
+    || fail "the fixture check could not be registered"
+
+  start_check_sweep_arm "$home" "$state" "$fakebin" "$first_out"
+  wait_for_exit "$ARM_PID" 200 || fail "the unchanged-result watcher never surfaced its check"
+  grep -F 'fixture: nothing changed' "$first_out" >/dev/null \
+    || fail "the check result was not surfaced: $(cat "$first_out")"
+  rows=$(awk 'END { print NR + 0 }' "$state/.wake-queue")
+  [ "$rows" = 1 ] || fail "the check result did not land exactly one row: $(cat "$state/.wake-queue")"
+  # Retire that row and its recovery episode, so the next arm is a genuinely
+  # ordinary start: what must stay silent is the unchanged observation, not an
+  # announcement of work nobody has handled yet.
+  ack_wakes "$state" || fail "the delivered check row could not be acknowledged"
+  [ ! -s "$state/.wake-queue" ] || fail "the acknowledged check row was not consumed"
+  rows=$(awk 'END { print NR + 0 }' "$state/.wake-queue")
+
+  # The same result again: the append is suppressed, so the cycle must keep
+  # supervising instead of exiting on a wake it never published.
+  start_check_sweep_arm "$home" "$state" "$fakebin" "$repeat_out"
+  i=0
+  while [ "$i" -lt 60 ] && is_live_non_zombie "$ARM_PID"; do
+    sleep 0.1
+    i=$((i + 1))
+  done
+  if ! is_live_non_zombie "$ARM_PID"; then
+    wait "$ARM_PID" 2>/dev/null || true
+    fail "a suppressed check result still exited the cycle: $(cat "$repeat_out")"
+  fi
+  ! grep -F 'fixture: nothing changed' "$repeat_out" >/dev/null \
+    || fail "a suppressed check result was delivered to the supervisor again"
+  [ "$(awk 'END { print NR + 0 }' "$state/.wake-queue")" = "$rows" ] \
+    || fail "a suppressed check result grew the queue: $(cat "$state/.wake-queue")"
+  kill -TERM "$ARM_PID" 2>/dev/null || true
+  wait "$ARM_PID" 2>/dev/null || true
+  # A close publishes downtime for the stopped cycle; retire that episode too,
+  # so the changed result is the only thing the next arm can possibly report.
+  printf 'acked:downtime:retired.fixture\n' > "$state/.watcher-down"
+  cat > "$state/fixture.check.sh" <<'SH'
+#!/usr/bin/env bash
+printf 'fixture: something changed\n'
+SH
+  chmod 0700 "$state/fixture.check.sh"
+  FM_HOME="$home" FM_STATE_OVERRIDE="$state" "$ROOT/bin/fm-check-register.sh" fixture >/dev/null \
+    || fail "the changed fixture check could not be registered"
+  start_check_sweep_arm "$home" "$state" "$fakebin" "$changed_out"
+  wait_for_exit "$ARM_PID" 200 || fail "a changed check result was muted as unchanged"
+  grep -F 'fixture: something changed' "$changed_out" >/dev/null \
+    || fail "a changed check result was not delivered: $(cat "$changed_out")"
+  pass "watch-arm: an unchanged check result is delivered once per window and a changed one still wakes"
+}
+
 test_append_wakes_handling_successor after-ack
 test_append_wakes_handling_successor before-ack
 test_append_wakes_handling_successor after-ack missing
@@ -2123,6 +2276,8 @@ test_append_wakes_handling_successor after-ack malformed
 test_append_wakes_handling_successor before-ack malformed
 test_append_wakes_handling_successor after-ack missing identical
 test_append_wakes_handling_successor after-ack malformed identical
+test_recovery_episode_announces_once_per_window
+test_unchanged_check_result_wakes_once_per_window
 test_attached_arm_reports_the_delivered_wake
 test_attached_arm_reports_the_delivered_wake_after_drain
 test_arm_refuses_an_unusable_launch_confirm_window

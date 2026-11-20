@@ -101,8 +101,14 @@ fm_merge_outcome_report() {  # <home> <state> <task-id> <pr-url> <origin> [autho
     fm_parent_channel_append_once "$destination" "$(status_stamp_line "$line")" || status=1
   fi
   if [ "$status" -eq 0 ] && { [ "$origin" = poll ] || [ -z "$destination" ]; }; then
+    # This row is itself the durable record: a still-armed poll re-publishes it
+    # after an interrupted marker commit rather than going silent, so it is
+    # exempt from the unchanged-observation window (a suppressed re-publication
+    # would lose the outcome, not just repeat it).
+    FM_WAKE_APPEND_DEDUPE=0
     fm_wake_append check "merged-$id-$FM_PR_URL" \
       "check: merge landed: $id $FM_PR_URL$suffix" || status=1
+    unset FM_WAKE_APPEND_DEDUPE
   fi
   if [ "$status" -eq 0 ]; then
     fm_pr_poll_merge_mark_notified "$state" "$id" \
