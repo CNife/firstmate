@@ -679,7 +679,17 @@ FM_COMPOSER_MODE_HINT_RE_DEFAULT='^[[:space:]]*(⏵|⏸)'
 # frames then an elapsed cell, or when it carries the context-usage cell after
 # a middle dot. It is consulted only as the boundary BELOW a bare composer,
 # never on the composer row itself.
-FM_COMPOSER_OMP_STATUS_RE_DEFAULT='^[[:space:]]*(π|󰵗)[[:space:]]+·[[:space:]]|^[[:space:]]*'"$FM_OMP_SPINNER_FRAMES_RE"'[[:space:]]+[0-9]+[smh]([[:space:]]|$)|[[:space:]]·[[:space:]].*[0-9]+(\.[0-9]+)?%/[0-9]+K'
+#
+# The context cell's unit is whatever omp's window is denominated in, and omp
+# prints it verbatim: the captures above read `272K`/`41K`, the same row reads
+# `3.4%/1M` and `6.9%/1M` on 1M-token models (verified live through Herdr on
+# omp 18.1.11, DeepSeek-V4.1-Flash-1017 Router, nerd and unicode presets), and
+# the case is not fixed. A `K`-only unit class therefore matched no row at all
+# on a 1M pane: the bare composer's wrap region walked into the status row and
+# an idle pane read `pending`, so the doorbell was skipped on every send. The
+# class admits omp's K/M/G window suffixes in either case; only K and M are
+# observed so far.
+FM_COMPOSER_OMP_STATUS_RE_DEFAULT='^[[:space:]]*(π|󰵗)[[:space:]]+·[[:space:]]|^[[:space:]]*'"$FM_OMP_SPINNER_FRAMES_RE"'[[:space:]]+[0-9]+[smh]([[:space:]]|$)|[[:space:]]·[[:space:]].*[0-9]+(\.[0-9]+)?%/[0-9]+[KkMmGg]'
 # Pi's footer stats row opens at column 0 with the session cost when every
 # token counter is zero (`$0.000 (sub) 5.4%/272k (auto)` on pi 0.85.1).
 # That leading `$` is a cost cell, not a dead-shell prompt, only when a digit

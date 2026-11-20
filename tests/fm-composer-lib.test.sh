@@ -674,6 +674,28 @@ test_matrix_omp_status_row_bounds_bare_composer() {
     && fail "typed text opening 'pi ·' must not be mistaken for omp status furniture"
   _fm_composer_row_is_omp_status ' ⣾ 3s  · ◔ GPT-6-Astra' \
     || fail "the status-set omp spinner row must be recognized as furniture"
+  # The context cell's unit is the model window's own denomination, printed
+  # verbatim, and the row need not open with `π`/`󰵗`: this fixture is the live
+  # row captured from an idle omp 18.1.11 pane on a 1M-token model
+  # (DeepSeek-V4.1-Flash-1017 Router, nerd preset, `3.4%/1M`), where the row
+  # opens with the preset's nerd-font icons instead. Only the context cell can
+  # identify such a row, so a `K`-only unit class recognized nothing on it: the
+  # bare wrap region swallowed the status row and the idle pane read `pending`,
+  # which is the skipped-doorbell bug. `%/1m` and `%/272k` pin the unit class's
+  # case-insensitivity on the same captured shape. Each badge is checked twice:
+  # as furniture on its own, and through the whole-screen classifier, which is
+  # the verdict the send path actually consumes.
+  local badge status_row screen
+  for badge in '3.4%/1M' '3.4%/1m' '15.4%/272k'; do
+    status_row=$' \uf0e8 firstmate/firstmate · \uf126 fix/omp-badge-unit-fix · \U000f0aa3 DeepSeek-V4.1-Flash-1017 Router · \ue70f '"$badge"$' \U000f0068   Implement OMP badg…'
+    screen=$'transcript line
+
+❯
+'"$status_row"
+    _fm_composer_row_is_omp_status "$status_row" \
+      || fail "an omp status row carrying the context cell '$badge' must be recognized as furniture"
+    assert_screen "idle omp with the context cell '$badge'" empty "$CAPS_STYLED" "$screen"
+  done
   assert_screen "idle omp (unicode preset)" empty "$CAPS_STYLED" "$idle_unicode"
   assert_screen "idle omp (nerd preset)" empty "$CAPS_STYLED" "$idle_nerd"
   assert_screen "busy omp keeps an empty composer" empty "$CAPS_STYLED" "$busy"
