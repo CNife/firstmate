@@ -1155,15 +1155,15 @@ SH
     chmod +x "$datebin/date"
   fi
   PATH="${datebin:+$datebin:}$PATH" append_wake "$state" check "$new_key" "$new_payload"
-  if [ "$repeat" = identical ]; then
-    # docs/watcher-continuity.md "One record per unchanged observation": an
-    # append identical to one already published inside the window writes no row
-    # and opens no episode, so the successor stays parked instead of repeating
-    # an event firstmate has already been told about.
-    if [ "$phase" = before-ack ]; then
-      FM_STATE_OVERRIDE="$state" "$DRAIN" --ack-through "$sequence" --recovery-generation "$generation" \
-        || fail "the inherited rows could not be acknowledged after the unchanged re-append"
-    fi
+  if [ "$repeat" = identical ] && [ "$phase" = before-ack ]; then
+    # docs/watcher-continuity.md "One record per unchanged observation": while
+    # the first publication is still queued it already is the announcement, so
+    # an append identical to it writes no row and opens no episode, and the
+    # successor stays parked instead of repeating an event firstmate has
+    # already been told about. Acknowledging the row lifts the observation from
+    # the window, so the after-ack case takes the ordinary new-work path below.
+    FM_STATE_OVERRIDE="$state" "$DRAIN" --ack-through "$sequence" --recovery-generation "$generation" \
+      || fail "the inherited rows could not be acknowledged after the unchanged re-append"
     [ ! -s "$state/.wake-queue" ] \
       || fail "an unchanged observation re-appended a duplicate row ($phase): $(cat "$state/.wake-queue")"
     sleep 3
@@ -1171,7 +1171,7 @@ SH
       || fail "the successor woke for an observation identical to one already delivered ($phase)"
     kill -TERM "$successor"
     wait "$successor" 2>/dev/null || true
-    pass "watch-arm: a byte-identical re-append inside the window stays silent $phase ($seq_state counter)"
+    pass "watch-arm: a byte-identical re-append stays silent while its publication is still queued ($phase, $seq_state counter)"
     return 0
   fi
   if [ "$phase" = before-ack ]; then
@@ -2200,10 +2200,10 @@ start_check_sweep_arm() {  # <home> <state> <fakebin> <arm-out>
 
 # The consumption half of docs/watcher-continuity.md "One record per unchanged
 # observation": a suppressed append must also silence the cycle that made it.
-# Otherwise one unchanged check result still exits the cycle and spends a
-# supervision turn per poll, which is the delivery gap the same storm showed.
-test_unchanged_check_result_wakes_once_per_window() {
-  local dir home state fakebin first_out repeat_out changed_out i rows
+# Acknowledgement lifts the observation from the window, so once the delivered
+# row is consumed the same result is a new report rather than a duplicate.
+test_unchanged_check_result_publishes_again_after_acknowledgement() {
+  local dir home state fakebin first_out repeat_out changed_out rows
   dir=$(make_case unchanged-check-result)
   home="$dir/home"
   state="$dir/state"
@@ -2226,33 +2226,23 @@ SH
     || fail "the check result was not surfaced: $(cat "$first_out")"
   rows=$(awk 'END { print NR + 0 }' "$state/.wake-queue")
   [ "$rows" = 1 ] || fail "the check result did not land exactly one row: $(cat "$state/.wake-queue")"
-  # Retire that row and its recovery episode, so the next arm is a genuinely
-  # ordinary start: what must stay silent is the unchanged observation, not an
-  # announcement of work nobody has handled yet.
+  # Acknowledge the delivered row and retire its recovery episode: the
+  # acknowledgement is what consumes the observation, so the window no longer
+  # holds it.
   ack_wakes "$state" || fail "the delivered check row could not be acknowledged"
   [ ! -s "$state/.wake-queue" ] || fail "the acknowledged check row was not consumed"
-  rows=$(awk 'END { print NR + 0 }' "$state/.wake-queue")
 
-  # The same result again: the append is suppressed, so the cycle must keep
-  # supervising instead of exiting on a wake it never published.
+  # The same result is now a new report, not a duplicate of one still queued.
   start_check_sweep_arm "$home" "$state" "$fakebin" "$repeat_out"
-  i=0
-  while [ "$i" -lt 60 ] && is_live_non_zombie "$ARM_PID"; do
-    sleep 0.1
-    i=$((i + 1))
-  done
-  if ! is_live_non_zombie "$ARM_PID"; then
-    wait "$ARM_PID" 2>/dev/null || true
-    fail "a suppressed check result still exited the cycle: $(cat "$repeat_out")"
-  fi
-  ! grep -F 'fixture: nothing changed' "$repeat_out" >/dev/null \
-    || fail "a suppressed check result was delivered to the supervisor again"
-  [ "$(awk 'END { print NR + 0 }' "$state/.wake-queue")" = "$rows" ] \
-    || fail "a suppressed check result grew the queue: $(cat "$state/.wake-queue")"
-  kill -TERM "$ARM_PID" 2>/dev/null || true
-  wait "$ARM_PID" 2>/dev/null || true
-  # A close publishes downtime for the stopped cycle; retire that episode too,
-  # so the changed result is the only thing the next arm can possibly report.
+  wait_for_exit "$ARM_PID" 200 || fail "an acknowledged observation never surfaced again"
+  grep -F 'fixture: nothing changed' "$repeat_out" >/dev/null \
+    || fail "the re-published check result was not delivered: $(cat "$repeat_out")"
+  [ "$(awk 'END { print NR + 0 }' "$state/.wake-queue")" = 1 ] \
+    || fail "the re-published check result did not land exactly one row: $(cat "$state/.wake-queue")"
+  ack_wakes "$state" || fail "the re-published check row could not be acknowledged"
+  [ ! -s "$state/.wake-queue" ] || fail "the acknowledged re-publication was not consumed"
+
+  # A changed result must still wake, unchanged observation or not.
   printf 'acked:downtime:retired.fixture\n' > "$state/.watcher-down"
   cat > "$state/fixture.check.sh" <<'SH'
 #!/usr/bin/env bash
@@ -2265,7 +2255,7 @@ SH
   wait_for_exit "$ARM_PID" 200 || fail "a changed check result was muted as unchanged"
   grep -F 'fixture: something changed' "$changed_out" >/dev/null \
     || fail "a changed check result was not delivered: $(cat "$changed_out")"
-  pass "watch-arm: an unchanged check result is delivered once per window and a changed one still wakes"
+  pass "watch-arm: an acknowledged unchanged result publishes again and a changed one still wakes"
 }
 
 test_append_wakes_handling_successor after-ack
@@ -2277,7 +2267,7 @@ test_append_wakes_handling_successor before-ack malformed
 test_append_wakes_handling_successor after-ack missing identical
 test_append_wakes_handling_successor after-ack malformed identical
 test_recovery_episode_announces_once_per_window
-test_unchanged_check_result_wakes_once_per_window
+test_unchanged_check_result_publishes_again_after_acknowledgement
 test_attached_arm_reports_the_delivered_wake
 test_attached_arm_reports_the_delivered_wake_after_drain
 test_arm_refuses_an_unusable_launch_confirm_window
