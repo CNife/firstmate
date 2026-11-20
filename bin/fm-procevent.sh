@@ -66,7 +66,7 @@
 #            registered until its owner concludes it with `handled`.
 # reconcile  Idempotent liveness entry the watcher calls on its ordinary cycle:
 #            republish every durably captured result with no handled
-#            acknowledgement yet - regardless of any earlier publication - and
+#            acknowledgement yet whose announcement is no longer queued, and
 #            start a runner for any registered source that has no live owner and
 #            no open task-owned round. This is liveness repair only - it never
 #            discovers results by
@@ -177,8 +177,14 @@
 # announcement and a byte-identical replay produces none at all. Every other
 # adapter keeps the strict publish-before-apply order, because without a
 # declared downstream channel an applied-and-acknowledged result would otherwise
-# go silent. An unhandled result stays eligible for bounded re-announcement on
-# every reconcile in both modes, exactly as before.
+# go silent. An unhandled result stays eligible for re-announcement in both
+# modes for as long as its own durable wake row is not queued: the queued row is
+# the announcement, so a reconcile with it still present publishes nothing, and
+# a drained queue or the handled acknowledgement makes it eligible again. A row
+# that is still queued when a drain began handling it and never acknowledged
+# that handling is reported through the recovery episode instead: the handling
+# generation is re-opened as pending downtime on its own generation, so the next
+# arm check announces one recovery presentation without a second queued copy.
 #
 # Polling again is adapter-owned through the same kind of seam. An adapter that
 # answers exit 0 to `bin/fm-procevent-<adapter>.sh relisten` keeps this runner
@@ -804,14 +810,30 @@ cmd_register_extension() {
   printf 'retire: bin/fm-procevent.sh retire %s --if-owner %s\n' "$id" "$registration_token"
 }
 
+# Predicate for fm_wake_append_guarded, evaluated under the append lock before
+# any row is written: refuse a second announcement while one for the same check
+# key is still queued and unacknowledged. The publisher sets the key it is about
+# to announce; the option-bearing call form passes predicate arguments after the
+# payload, and this guard needs none of them.
+PROCEVENT_PUBLISH_KEY=
+procevent_result_not_queued() {
+  # No recorded key can only mean a caller that did not go through the
+  # publisher: announce, because a missed announcement is worse than a duplicate.
+  [ -n "${PROCEVENT_PUBLISH_KEY:-}" ] || return 0
+  ! fm_wake_queued_key_locked check "$PROCEVENT_PUBLISH_KEY"
+}
+
 # Publish every durably captured result with no handled acknowledgement yet.
 # Capture already happened, so this only turns durable state into durable
 # events - and it republishes on every call regardless of any earlier
 # publication, so a result stays eligible for re-announcement across restarts
-# and drains until `fm_procevent_mark_handled` records it.
+# and drains until `fm_procevent_mark_handled` records it. Eligibility is
+# bounded by the durable queue itself, not by a separate ledger: while the
+# result's own row is still queued, the announcement already exists and this
+# publishes nothing.
 publish_result() {  # <result-file>
   local result=$1 id seq adapter line status=1 owner_task='' message='' record=''
-  local ring_backend ring_target ring_meta inbox_dir handled_dir pre_existing existing new_record
+  local ring_backend ring_target ring_meta inbox_dir handled_dir pre_existing existing new_record publish_append_status
   id=$(fm_procevent_result_source_id "$result")
   seq=$(fm_procevent_result_sequence "$result")
   fm_procevent_source_id_valid "$id" || return 1
@@ -892,8 +914,29 @@ EOF
       esac
     fi
     unset FM_PROCEVENT_CAPTURE_SOURCE_LOCK_HELD
-    if fm_wake_append check "procevent:$id:$seq" "check: $line"; then
+    # Re-announcement is bounded by the durable queue: while this result's row
+    # is still queued and unacknowledged it already IS the announcement, so
+    # another append would duplicate the row on every reconcile cycle and, via
+    # the recovery marker, re-announce the episode on every cycle - the wake
+    # storm. A drained queue or the explicit handled acknowledgement is what
+    # makes the result announceable again.
+    PROCEVENT_PUBLISH_KEY="procevent:$id:$seq"
+    # A guard rejection (3) means the announcement is already queued: this call
+    # publishes nothing, which the reconcile count reports as published=0.
+    if fm_wake_append_guarded procevent_result_not_queued check "procevent:$id:$seq" "check: $line"; then
       status=0
+    else
+      publish_append_status=$?
+      if [ "$publish_append_status" -eq 3 ]; then
+        # The queued row already announced this still-unhandled result, so no
+        # duplicate row is appended. A drain may have begun handling it and
+        # died before acknowledging, though, and reaching firstmate for that
+        # recovery used to be an accidental side effect of the duplicate
+        # append. Re-open that handling generation instead: the next arm check
+        # announces it once, so the successor surfaces the interrupted work
+        # without a second queued announcement.
+        fm_recovery_marker_reopen_handling "$STATE/.watcher-down" || true
+      fi
     fi
   fi
   fm_procevent_source_lock_release "$id"
