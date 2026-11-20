@@ -18,15 +18,24 @@
 # delivery regardless of release state or other links in its title.
 #
 # The distinction that decides the section is delivery: Recently Landed is
-# merged PRs, completed scouts, and finished local-only merges. A closed row
-# whose artifact matches its merged or done completion verb is a delivery only
-# when it retains no captain-question provenance. A retained scout is identified
-# by its kind and recorded report because its title links do not change what it
-# delivers. A captain question remains kind captain when it closes, so it is
-# never rendered as shipped work even when its text names an artifact.
+# merged PRs, recorded report deliveries, and finished local-only merges. The
+# report rule names a report path on two anchors. The first is the long-standing
+# scout rule, where kind scout plus a recorded report is the delivery whatever
+# completion verb the row carries, because a title naming a pull request can
+# label that same scout row merged. The second is the widened rule that reaches
+# every other kind through the reported completion verb, so a docs-kind report
+# delivers exactly like a scout's. A scout that recorded no report is not a
+# delivery on either anchor.
+# A closed row whose artifact matches its merged or done completion verb is a
+# delivery only when it retains no captain-question provenance, and because the
+# widened anchor no longer implies a kind it carries the same explicit kind and
+# hold-kind captain guards itself, so a captain-kind row or a row still
+# retaining hold-kind captain cannot deliver by naming a report path.
+# A captain question remains kind captain when it closes, so it is never
+# rendered as shipped work even when its text names an artifact.
 # A local-only completion is a delivery whether or not its row carries a kind.
 # The retained hold-kind alone keeps answered calls out of the section.
-# Merged PRs and reported scouts remain distinct.
+# Merged PRs and reported deliveries remain distinct.
 #
 # The backlog-selection compatibility fallback keeps a structured Done row
 # whose three parsed artifact fields are absent when it does not retain
@@ -34,29 +43,45 @@
 # That preserves kindless rows closed before artifact-aware selection without
 # admitting answered captain calls or explicit reportless scouts.
 # Already-selected v1 secondmate landed rows may omit kind. For those rows,
-# landed_artifact preserves a report_path with a reported completion; this
-# display compatibility does not admit kindless reports from raw backlog rows.
+# landed_artifact preserves a report_path with a reported completion, which is
+# the same recorded-report rule applied to a row that carries no kind.
 # tests/fm-bearings-snapshot.test.sh covers both fresh and cached v1 summaries.
 
 # shellcheck disable=SC2034 # Output global, read by the sourcing caller.
 FM_LANDED_JQ_DEFS='
+  # A scout delivers by its recorded report, whatever completion verb the row
+  # carries, and whether or not the row retains hold-kind captain.
   def scout_report:
     .kind == "scout"
     and (.report_path // null) != null;
+  # The widened report delivery: the reported completion verb plus a recorded
+  # report path reaches every kind. Which rows may use it is landed_delivery
+  # business, because this anchor alone would admit captain rows.
+  def recorded_report:
+    .completion.verb == "reported"
+    and (.report_path // null) != null;
   def landed_artifact:
-    if scout_report or (.kind == null and .completion.verb == "reported") then (.report_path // null)
+    if scout_report or recorded_report then (.report_path // null)
     elif .completion.verb == "merged" then (.pr_url // null)
     elif .completion.verb == "done" then (.local_note // null)
     else null
     end;
-  # The kind-is-not-scout guards below and in the fallback are LOAD-BEARING:
-  # they keep an explicit scout that recorded no report out of Recently Landed.
-  # Without them such a row has none of the three artifacts, satisfies the
-  # compatibility fallback and renders as shipped work with an empty artifact.
+  # The kind and hold-kind guards below and in the fallback are LOAD-BEARING.
+  # The scout guards keep an explicit scout that recorded no report out of
+  # Recently Landed: without them such a row has none of the three artifacts,
+  # satisfies the compatibility fallback and renders as shipped work with an
+  # empty artifact.
+  # The captain guards on the widened report anchor keep an answered captain
+  # call out of Recently Landed, because that anchor reaches captain-kind rows
+  # and rows still retaining hold-kind captain, which a report path alone must
+  # not admit.
   # Pinned by tests/fm-captain-hold-lifecycle.test.sh on "released, retained, or
   # rejected deliveries were misclassified".
   def landed_delivery:
     scout_report
+    or (.kind != "captain"
+      and .hold_kind != "captain"
+      and recorded_report)
     or (.kind != "scout"
       and .kind != "captain"
       and .hold_kind != "captain"
