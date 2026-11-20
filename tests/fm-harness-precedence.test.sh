@@ -29,7 +29,7 @@ set -u
 
 # This suite states the markers it means to test in every case. Drop the ambient
 # ones so a verdict never depends on which harness launched the suite.
-unset CLAUDECODE PI_CODING_AGENT FM_PI_HARNESS GROK_AGENT CURSOR_AGENT CURSOR_INVOKED_AS \
+unset CLAUDECODE PI_CODING_AGENT FM_PI_HARNESS FM_OMP_HARNESS GROK_AGENT CURSOR_AGENT CURSOR_INVOKED_AS \
   FM_SUPERVISION_ACTOR FM_SUPERVISION_PRIMARY_HARNESS
 
 HARNESS="$ROOT/bin/fm-harness.sh"
@@ -96,6 +96,48 @@ SH
   printf '%s\n' "$fakebin"
 }
 
+# A fake ps that models a LINEAR ancestor chain: the first pid asked about is the
+# harness process itself, each parent is pid+1, and at FM_TEST_CHAIN_DEPTH hops
+# the chain top reports FM_TEST_CHAIN_TERM instead of bash. This models omp's real
+# session-start hook chain, whose `omp` process sits eight parents above the hook
+# shell (nine processes counting that shell), without depending on what the suite
+# happens to run under. FM_TEST_CHAIN_STATE holds the first pid so one invocation's
+# chain cannot leak into the next.
+chain_ancestry_bin() {  # <dir>
+  local fakebin
+  fakebin=$(fm_fakebin "$1")
+  cat > "$fakebin/ps" <<'SH'
+#!/usr/bin/env bash
+state=${FM_TEST_CHAIN_STATE:?}
+pid=
+prev=
+for a in "$@"; do
+  [ "$prev" = -p ] && pid=$a
+  prev=$a
+done
+[ -n "$pid" ] || exit 1
+start=$(cat "$state/start" 2>/dev/null || true)
+if [ -z "$start" ]; then
+  start=$pid
+  printf '%s\n' "$start" > "$state/start"
+fi
+depth=$((pid - start))
+case "$*" in
+  *'ppid='*)
+    if [ "$depth" -ge "${FM_TEST_CHAIN_DEPTH:?}" ]; then printf '0\n'; else printf '%s\n' "$((pid + 1))"; fi
+    ;;
+  *'args='*)
+    printf '%s\n' bash
+    ;;
+  *)
+    if [ "$depth" -ge "${FM_TEST_CHAIN_DEPTH:?}" ]; then printf '%s\n' "${FM_TEST_CHAIN_TERM:?}"; else printf 'bash\n'; fi
+    ;;
+esac
+SH
+  chmod +x "$fakebin/ps"
+  printf '%s\n' "$fakebin"
+}
+
 # Run the harness script under a fake ps, with the ambient markers dropped so
 # each case states its own.
 under_fake_ps() {  # <fakebin> <VAR=VAL ...> -- [harness args]
@@ -118,6 +160,24 @@ with_blind_ancestry() {  # <fakebin> [VAR=VAL ...]
   env -u CLAUDECODE -u PI_CODING_AGENT -u FM_PI_HARNESS -u GROK_AGENT \
     -u CURSOR_AGENT -u CURSOR_INVOKED_AS "$@" \
     PATH="$fakebin:$BASE_PATH" "$HARNESS"
+}
+
+# Run the harness under the synthetic chain above. The state file is cleared first
+# so the chain is anchored at THIS invocation's harness process.
+under_depth_chain() {  # <fakebin> <state-dir> <depth> <term> [VAR=VAL ...] -- [harness args]
+  local fakebin=$1 state=$2 depth=$3 term=$4
+  shift 4
+  local -a assignments=()
+  while [ "$#" -gt 0 ] && [ "$1" != -- ]; do
+    assignments+=("$1")
+    shift
+  done
+  [ "${1:-}" = -- ] && shift
+  rm -f "$state/start"
+  env -u CLAUDECODE -u PI_CODING_AGENT -u FM_PI_HARNESS -u GROK_AGENT \
+    -u CURSOR_AGENT -u CURSOR_INVOKED_AS "${assignments[@]}" \
+    FM_TEST_CHAIN_STATE="$state" FM_TEST_CHAIN_DEPTH="$depth" \
+    FM_TEST_CHAIN_TERM="$term" PATH="$fakebin:$BASE_PATH" "$HARNESS" "$@"
 }
 
 named_bin() {  # <dir> <name>
@@ -912,6 +972,59 @@ test_supervision_protocol_follows_corrected_verdict() {
   pass "session start renders the Codex protocol for a Codex primary holding a retained CLAUDECODE"
 }
 
+# --- 9. The ancestry budget reaches omp's real hook depth --------------------
+
+# omp's session-start hook chain reaches the `omp` binary eight parent hops above
+# the hook shell (nine processes counting that shell: hook shell -> sessionstart
+# runner -> parent/child session-start -> timeout -> the watcher's bash levels ->
+# node supervisor -> omp). The walk used to stop after eight processes - itself
+# plus seven parents - so it found no evidence for a real hook and handed the
+# verdict back to a marker: the compact re-send resolved `unknown` with no marker,
+# and `claude` whenever CLAUDECODE had leaked into the hook environment, which
+# skipped omp's own supervision mode. The chain is synthetic so the case is
+# deterministic; every depth at or above eight is one the old budget missed.
+test_ancestry_budget_reaches_a_marker_beyond_the_old_eight_step_walk() {
+  local dir fakebin state depth got
+  dir="$TMP_ROOT/ancestry-depth"
+  fakebin=$(chain_ancestry_bin "$dir")
+  state="$dir/state"
+  mkdir -p "$state"
+
+  for depth in 7 8 9 10 12; do
+    # Depth seven is the control: the old walk reached exactly this far, so a
+    # failure here means the fixture itself is broken rather than the binding.
+    got=$(under_depth_chain "$fakebin" "$state" "$depth" omp --)
+    [ "$got" = omp ] \
+      || fail "an omp ancestor $depth parents above resolved '$got', expected omp"
+
+    got=$(under_depth_chain "$fakebin" "$state" "$depth" omp -- ancestry)
+    [ "$got" = "comm omp" ] \
+      || fail "the ancestry verb reported '$got' for an omp ancestor $depth parents above, expected 'comm omp'"
+  done
+
+  # The FM_OMP_HARNESS precedence override demands the same process evidence, so
+  # the separate ancestry_names_omp budget is load-bearing here: at eight parents
+  # the old check failed and CLAUDECODE took the verdict.
+  got=$(under_depth_chain "$fakebin" "$state" 8 omp CLAUDECODE=1 FM_OMP_HARNESS=omp --)
+  [ "$got" = omp ] \
+    || fail "FM_OMP_HARNESS with an omp ancestor eight parents above resolved '$got', expected omp"
+
+  # Non-vacuity: the override still requires real omp evidence, so a deep chain
+  # that holds no omp keeps answering the inherited marker.
+  got=$(under_depth_chain "$fakebin" "$state" 8 init CLAUDECODE=1 FM_OMP_HARNESS=omp --)
+  [ "$got" = claude ] \
+    || fail "a leaked FM_OMP_HARNESS with no omp ancestor resolved '$got', expected claude"
+
+  # A markerless harness deeper than the old budget must also outrank a retained
+  # marker: it is the comm-strength ancestry that settles the disagreement.
+  got=$(under_depth_chain "$fakebin" "$state" 12 codex CLAUDECODE=1 --)
+  [ "$got" = codex ] \
+    || fail "a codex ancestor twelve parents above holding a retained CLAUDECODE resolved '$got', expected codex"
+
+  pass "the ancestry walk and omp's precedence override reach a harness beyond the old eight-process budget"
+}
+
+test_ancestry_budget_reaches_a_marker_beyond_the_old_eight_step_walk
 test_markerless_ancestry_outranks_foreign_marker
 test_genuine_marker_and_ancestry_agree
 test_cursor_ordering_still_decides_when_ancestry_is_silent
