@@ -696,6 +696,23 @@ test_matrix_omp_status_row_bounds_bare_composer() {
   out=$(fm_composer_extract_selected_content "$CAPS_STYLED" $'transcript line\n\n❯ please document\nusage · 7%/1M')
   [ "$out" = 'please document usage · 7%/1M' ] \
     || fail "a wrapped draft ending in '%/1M' should extract whole, got '$out'"
+  # The context cell's unit is the model window's own denomination, printed
+  # verbatim, and the row need not open with `π`/`󰵗`/``: this fixture is the
+  # live row captured from an idle omp 18.1.11 pane on a 1M-token model
+  # (DeepSeek-V4.1-Flash-1017 Router, nerd preset, `3.4%/1M`), where the row
+  # opens with the preset's nerd-font icons instead. Only the `· ` context
+  # cell identifies such a row without misclassifying ordinary `· … %/1M` text.
+  local badge status_row screen
+  for badge in '3.4%/1M' '3.4%/1m' '15.4%/272k'; do
+    status_row=$' \uf0e8 firstmate/firstmate · \uf126 fix/omp-badge-unit-fix · \U000f0aa3 DeepSeek-V4.1-Flash-1017 Router · \ue70f '"$badge"$' \U000f0068   Implement OMP badg…'
+    screen=$'transcript line
+
+❯
+'"$status_row"
+    _fm_composer_row_is_omp_status "$status_row" \
+      || fail "an omp status row carrying the context cell '$badge' must be recognized as furniture"
+    assert_screen "idle omp with the context cell '$badge'" empty "$CAPS_STYLED" "$screen"
+  done
   assert_screen "idle omp (unicode preset)" empty "$CAPS_STYLED" "$idle_unicode"
   assert_screen "idle omp (nerd preset)" empty "$CAPS_STYLED" "$idle_nerd"
   assert_screen "busy omp keeps an empty composer" empty "$CAPS_STYLED" "$busy"
