@@ -1331,6 +1331,25 @@ test_procevent_unacknowledged_result_redrains_until_handled() {
     || fail "an unacknowledged process-event result was not re-surfaced on re-arm: $(cat "$out")"
   grep -F 'check: rearm-resurface' "$out" >/dev/null \
     || fail "the successor did not report recovery for the unacknowledged result: $(cat "$out")"
+  # The announcement the first drain consumed is still the queued row, so
+  # recovery must not also append a second copy of it. This is the half the
+  # repeat-append storm traded away: exactly one durable announcement, one
+  # recovery presentation.
+  [ "$(grep -c -F "$(printf '\tcheck\tprocevent:delivery-src:1\t')" "$state/.wake-queue")" = 1 ] \
+    || fail "the successor recovery duplicated the queued announcement: $(cat "$state/.wake-queue")"
+
+  # Once that episode is announced, a further successor that did not follow a
+  # new drain has nothing to report: no second recovery wake, no queued copy.
+  : > "$out"
+  procevent_watch_bg "$dir" "$out"
+  pid=$!
+  if ! wait_poll_cycle "$state" "$pid"; then
+    fail "an already-announced recovery episode woke the watcher again: $(cat "$out")"
+  fi
+  reap "$pid"
+  [ "$(grep -c -F "$(printf '\tcheck\tprocevent:delivery-src:1\t')" "$state/.wake-queue")" = 1 ] \
+    || fail "a repeat successor appended another announcement: $(cat "$state/.wake-queue")"
+
   FM_STATE_OVERRIDE="$state" "$DRAIN" > "$replay_out" 2> "$replay_err" \
     || fail "the successor could not re-drain the unacknowledged process-event result"
   grep "$(printf '\tcheck\t')" "$replay_out" | grep -F 'procevent lavish delivery-src 1' >/dev/null \
