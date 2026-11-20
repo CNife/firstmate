@@ -240,7 +240,11 @@ EOF
     "an unclaimed actionable result never reached the wake queue"
 
   : > "$home/state/.wake-queue"
-  FM_FAKE_BOOTSTRAP_LOG="$log" FM_FAKE_BOOTSTRAP_OUT='MISSING: some-tool (install: brew install some-tool)' \
+  # A distinct actionable result, because the unchanged-observation window
+  # (docs/watcher-continuity.md "One record per unchanged observation") keeps a
+  # byte-identical second publication quiet: this case is about the claim
+  # mechanism, not about replaying the same finding.
+  FM_FAKE_BOOTSTRAP_LOG="$log" FM_FAKE_BOOTSTRAP_OUT='MISSING: another-tool (install: brew install another-tool)' \
     run_stage "$home" "$root" start --locked 0 --harvest-pid 999999999
   run_stage "$home" "$root" wait 30 >/dev/null || fail "the dead-claim worker never published"
   wait_for_startup_network_wake "$home" || fail "the dead-claim worker never settled delivery"
