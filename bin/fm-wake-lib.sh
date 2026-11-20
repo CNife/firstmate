@@ -9,6 +9,14 @@ FM_HOME="${FM_HOME:-${FM_ROOT_OVERRIDE:-$FM_ROOT}}"
 STATE="${FM_STATE_OVERRIDE:-${STATE:-$FM_HOME/state}}"
 FM_WAKE_QUEUE="${FM_WAKE_QUEUE:-$STATE/.wake-queue}"
 FM_WAKE_QUEUE_LOCK="${FM_WAKE_QUEUE_LOCK:-$STATE/.wake-queue.lock}"
+# Observation dedupe (contract: docs/watcher-continuity.md "One record per
+# unchanged observation"). The window is measured from the first recorded
+# occurrence, never refreshed by later ones, so a continuously repeating
+# observation still reaches the supervisor once per window instead of being
+# muted for as long as it repeats. 0 disables the invariant.
+FM_WAKE_DEDUPE_LEDGER="${FM_WAKE_DEDUPE_LEDGER:-$STATE/.wake-dedupe}"
+FM_WAKE_DEDUPE_WINDOW_DEFAULT=900
+FM_WAKE_DEDUPE_MAX_ENTRIES=512
 FM_LOCK_STALE_AFTER="${FM_LOCK_STALE_AFTER:-2}"
 # shellcheck source=bin/fm-path-lib.sh
 . "$FM_WAKE_LIB_DIR/fm-path-lib.sh"
@@ -2907,6 +2915,146 @@ fm_wake_clean_field() {
   LC_ALL=C tr '\t\r\n' '   '
 }
 
+# The validated observation-dedupe window, 0 when the invariant is off.
+fm_wake_dedupe_window() {
+  local window=${FM_WAKE_DEDUPE_WINDOW_SECS:-$FM_WAKE_DEDUPE_WINDOW_DEFAULT}
+  case "$window" in
+    ''|*[!0-9]*) window=$FM_WAKE_DEDUPE_WINDOW_DEFAULT ;;
+  esac
+  printf '%s\n' "$window"
+}
+
+# 0 when an identical <kind> <key> <payload> observation was already recorded
+# inside the window and 1 when it is new. Expired records are dropped in the
+# same pass, so the ledger never outlives the window by more than one append
+# and FM_WAKE_DEDUPE_MAX_ENTRIES bounds a burst of distinct observations.
+# Runs inside the append critical section, so it takes no lock of its own. Any
+# failure reads as "new": losing a wake is worse than repeating one.
+_fm_wake_dedupe_seen_locked() {  # <kind> <key> <payload> <window> <now>
+  local kind=$1 key=$2 payload=$3 window=$4 now=$5 tmp rc
+  tmp=$(mktemp "$STATE/.wake-dedupe.XXXXXX") || return 1
+  awk -F '\t' -v now="$now" -v window="$window" -v kind="$kind" -v key="$key" \
+    -v payload="$payload" -v max="$FM_WAKE_DEDUPE_MAX_ENTRIES" '
+    NF >= 4 && $1 ~ /^[0-9]+$/ {
+      if (now - $1 > window) next
+      if ($2 == kind && $3 == key && $4 == payload) dup = 1
+      rows[++n] = $0
+    }
+    END {
+      start = n > max ? n - max + 1 : 1
+      for (i = start; i <= n; i++) print rows[i]
+      exit dup ? 0 : 1
+    }
+  ' "$FM_WAKE_DEDUPE_LEDGER" > "$tmp" 2>/dev/null
+  rc=$?
+  case "$rc" in
+    0|1)
+      if ! _fm_atomic_replace "$tmp" "$FM_WAKE_DEDUPE_LEDGER"; then
+        rm -f -- "$tmp"
+        return 1
+      fi
+      ;;
+    *)
+      rm -f -- "$tmp"
+      return 1
+      ;;
+  esac
+  return "$rc"
+}
+
+# Record one published observation for the next window. Best effort: a lost
+# record costs one repeated wake, never a lost one.
+_fm_wake_dedupe_record_locked() {  # <kind> <key> <payload> <epoch>
+  printf '%s\t%s\t%s\t%s\n' "$4" "$1" "$2" "$3" >> "$FM_WAKE_DEDUPE_LEDGER" 2>/dev/null
+}
+
+# Forget every recorded observation for <kind> <key>, for a publisher that
+# retracted its row: a rolled-back append never reached the supervisor, so it
+# must not silence the retry. Returns 1 when the ledger could not be rewritten,
+# which a retracting publisher must treat as a failed rollback - a surviving
+# record would hide the retry for the rest of the window. The optional <ledger>
+# names another home's ledger (bin/fm-teardown.sh prunes a child home).
+fm_wake_dedupe_forget_locked() {  # <kind> <key> [ledger]
+  local kind=$1 key=$2 ledger=${3:-$FM_WAKE_DEDUPE_LEDGER} tmp
+  [ -s "$ledger" ] || return 0
+  tmp=$(mktemp "$ledger.XXXXXX") || return 1
+  if ! awk -F '\t' -v kind="$kind" -v key="$key" '
+      !(NF >= 4 && $2 == kind && $3 == key) { print }
+    ' "$ledger" > "$tmp" 2>/dev/null; then
+    rm -f -- "$tmp"
+    return 1
+  fi
+  if ! _fm_atomic_replace "$tmp" "$ledger"; then
+    rm -f -- "$tmp"
+    return 1
+  fi
+  return 0
+}
+
+# Forget every `check` kind/key pair the consumed wake rows carry, for a drain
+# that just consumed them: an observation the supervisor has now received is
+# delivered news, not a duplicate, so an identical one arriving later must
+# publish again rather than stay muted for the rest of its window. Only pile-ups
+# that no drain consumed stay suppressed. <consumed-rows-file> is in queue
+# format (epoch, seq, kind, key, payload) and the ledger is rewritten once. The
+# caller must hold FM_WAKE_QUEUE_LOCK. A failure leaves the ledger untouched and
+# returns 1: the consumption itself stands, and only the window keeps muting.
+fm_wake_dedupe_forget_rows_locked() {  # <consumed-rows-file>
+  local rows=$1 ledger=$FM_WAKE_DEDUPE_LEDGER tmp
+  [ -s "$rows" ] || return 0
+  [ -s "$ledger" ] || return 0
+  tmp=$(mktemp "$ledger.XXXXXX") || return 1
+  if ! awk -F '\t' '
+      NR == FNR {
+        if (NF >= 5 && $3 == "check") forget[$3 SUBSEP $4] = 1
+        next
+      }
+      !(NF >= 4 && (($2 SUBSEP $3) in forget)) { print }
+    ' "$rows" "$ledger" > "$tmp" 2>/dev/null; then
+    rm -f -- "$tmp"
+    return 1
+  fi
+  if ! _fm_atomic_replace "$tmp" "$ledger"; then
+    rm -f -- "$tmp"
+    return 1
+  fi
+  return 0
+}
+
+# 0 when the append this process just made published its row, 1 when the
+# unchanged-observation window suppressed it. A consumption point reads this
+# immediately after its own append call and reports the observation only when
+# it published: a suppressed row never reaches the supervisor, so exiting the
+# cycle for it would spend a turn on a duplicate.
+fm_wake_append_published() {
+  [ "${FM_WAKE_APPEND_OUTCOME:-appended}" != suppressed ]
+}
+
+# 0 when the caller may deliver <kind> <key> <payload> now, 1 when an identical
+# observation was already delivered inside the window. The direct-delivery twin
+# of the append invariant, on the same ledger, for a publisher whose wake is not
+# a queued row: one observation reaches the supervisor once per window however
+# it travels. The caller must not hold FM_WAKE_QUEUE_LOCK. The acquire is
+# non-blocking on purpose: a supervision turn can hold that lock across its own
+# settle, and a delivery gate must never wait behind it. Any failure - including
+# a busy lock - reads as "deliver", because repeating a wake is worse than
+# muting one.
+fm_wake_delivery_once() {  # <kind> <key> <payload>
+  local kind=$1 key=$2 payload=$3 window now clean_key clean_payload status=1
+  window=$(fm_wake_dedupe_window)
+  [ "$window" -gt 0 ] || return 0
+  clean_key=$(printf '%s' "$key" | fm_wake_clean_field)
+  clean_payload=$(printf '%s' "$payload" | fm_wake_clean_field)
+  now=$(date +%s)
+  fm_lock_try_acquire "$FM_WAKE_QUEUE_LOCK" || return 0
+  if ! _fm_wake_dedupe_seen_locked "$kind" "$clean_key" "$clean_payload" "$window" "$now"; then
+    _fm_wake_dedupe_record_locked "$kind" "$clean_key" "$clean_payload" "$now" || true
+    status=0
+  fi
+  fm_lock_release "$FM_WAKE_QUEUE_LOCK"
+  return "$status"
+}
+
 fm_wake_append() {
   local status=0
   fm_lock_acquire_wait "$FM_WAKE_QUEUE_LOCK"
@@ -2918,6 +3066,8 @@ fm_wake_append() {
 # fm_wake_append_guarded <predicate> <kind> <key> <payload> [predicate args...]
 # Reject obsolete observations after publication lock waits. A rejection returns
 # 3 before publishing recovery evidence or committing a queue sequence or row.
+# The predicate is the publisher's own dedupe decision, so this form is exempt
+# from the shared observation window (see fm_wake_append_locked).
 fm_wake_append_guarded() {
   local guard=$1 kind=$2 key=$3 payload=$4 status=0
   shift 4
@@ -2934,9 +3084,34 @@ fm_wake_append_guarded() {
 # with the append (holding this lock excludes the drain's acknowledgement, which
 # deletes consumed rows under the same lock) acquire the lock once, run this and
 # their own write, then release.
+#
+# One record per unchanged observation: a `check` append whose key and payload
+# both match one already published inside fm_wake_dedupe_window publishes
+# nothing, records no sequence, and publishes no recovery evidence, so the
+# episode it would have reopened stays closed. The observation then reaches the
+# supervisor once per window instead of once per supervision cycle.
+# `check` is the kind whose payload IS the observation - a check result, a note,
+# an outcome. `stale` and `signal` payloads are pointers (a window key, a path
+# list) whose real content lives in state only the publisher observes, so their
+# identity is not the text: a replacement declared wait re-surfaces with a
+# byte-identical `stale: <window>` row, and a new turn-end re-fires with a
+# byte-identical `signal:` row. Deduping those on text would silence new events,
+# which is why the watcher's own change detectors (pane hash, status signature,
+# re-surface throttle) stay the owners there. `heartbeat` repetition is the
+# liveness cadence itself, and a guarded append carries the publisher's own
+# predicate (the procevent replay path, whose unhandled result must stay
+# re-announceable).
+# FM_WAKE_APPEND_OUTCOME reports `appended` or `suppressed` to callers that
+# distinguish a silent duplicate from a published row; both return 0.
+# FM_WAKE_APPEND_DEDUPE=0 exempts one explicit `check` append from the window for
+# a row that is itself the durable record of an interrupted publication: a
+# still-armed poll must re-publish a merge outcome after a failed marker commit
+# (bin/fm-merge-outcome-lib.sh), and suppressing that re-publication would lose
+# the outcome rather than merely repeat an observation. The publisher unsets it
+# as soon as the call returns.
 fm_wake_append_locked() {
   local kind=$1 key=$2 payload=$3 clean_key clean_payload epoch seq seq_file status
-  local recovery_marker guard=${4:-}
+  local recovery_marker guard=${4:-} dedupe_window dedupe_recorded=''
   shift 3
   [ -z "$guard" ] || shift
   case "$kind" in
@@ -2950,6 +3125,21 @@ fm_wake_append_locked() {
   seq_file="$STATE/.wake-queue.seq"
   recovery_marker="$STATE/.watcher-down"
   status=0
+  # shellcheck disable=SC2034 # Read by the publisher after this returns.
+  FM_WAKE_APPEND_OUTCOME=appended
+
+  if [ -z "$guard" ] && [ "${FM_WAKE_APPEND_DEDUPE:-1}" != 0 ] && [ "$kind" = check ]; then
+    dedupe_window=$(fm_wake_dedupe_window)
+    if [ "$dedupe_window" -gt 0 ]; then
+      if _fm_wake_dedupe_seen_locked "$kind" "$clean_key" "$clean_payload" \
+        "$dedupe_window" "$epoch"; then
+        # shellcheck disable=SC2034 # Read by the publisher after this returns.
+        FM_WAKE_APPEND_OUTCOME=suppressed
+        return 0
+      fi
+      dedupe_recorded=1
+    fi
+  fi
 
   _fm_recovery_marker_publish "$recovery_marker" downtime "" append "$guard" "$@" || status=$?
   if [ "$status" -eq 0 ]; then
@@ -2978,6 +3168,11 @@ fm_wake_append_locked() {
   if [ "$status" -ne 0 ]; then
     _fm_wake_append_recovery_restore_locked || true
   else
+    # Only a published row starts a window: a suppressed duplicate must not
+    # refresh it, or a continuously repeating observation would never be
+    # reported again.
+    [ -z "$dedupe_recorded" ] \
+      || _fm_wake_dedupe_record_locked "$kind" "$clean_key" "$clean_payload" "$epoch" || true
     FM_WAKE_APPEND_RECOVERY_PREVIOUS_TOKEN=
     FM_WAKE_APPEND_RECOVERY_PUBLISHED_TOKEN=
   fi
@@ -3136,25 +3331,48 @@ fm_wake_restore_queue() {
 # status or turn-ended files, and task-specific check wakes.
 fm_wake_queue_prune_task() {  # <state> <task-id> [target]
   local state=$1 task=$2 target=${3:-}
-  local queue="$state/.wake-queue" lock="$state/.wake-queue.lock" tmp
+  local queue="$state/.wake-queue" lock="$state/.wake-queue.lock" tmp pruned ledger kind key
   [ -f "$queue" ] || return 0
   [ -s "$queue" ] || return 0
+  if [ "$state" = "$STATE" ]; then
+    ledger=$FM_WAKE_DEDUPE_LEDGER
+  else
+    ledger="$state/.wake-dedupe"
+  fi
   fm_lock_acquire_wait "$lock" || return 1
   tmp=$(mktemp "$state/.wake-queue.prune.XXXXXX") || { fm_lock_release "$lock"; return 1; }
-  chmod 0600 "$tmp" 2>/dev/null || true
-  awk -F '\t' -v task="$task" -v target="$target" -v state="$state" '
+  pruned=$(mktemp "$state/.wake-queue.pruned.XXXXXX") || { rm -f "$tmp"; fm_lock_release "$lock"; return 1; }
+  chmod 0600 "$tmp" "$pruned" 2>/dev/null || true
+  awk -F '\t' -v task="$task" -v target="$target" -v state="$state" -v pruned="$pruned" '
     NF >= 5 {
-      if ($3 == "stale" && target != "" && $4 == target) next
-      if ($3 == "signal" && ($4 == task || $4 == task ".status" || $4 == task ".turn-ended" || $4 == state "/" task ".status" || $4 == state "/" task ".turn-ended")) next
-      if ($3 == "check" && ($4 == state "/" task ".check.sh" || (index($4, "parked-gate-" task "-") == 1 && index($5, "task=" task " run=") > 0))) next
+      drop = 0
+      if ($3 == "stale" && target != "" && $4 == target) drop = 1
+      if ($3 == "signal" && ($4 == task || $4 == task ".status" || $4 == task ".turn-ended" || $4 == state "/" task ".status" || $4 == state "/" task ".turn-ended")) drop = 1
+      if ($3 == "check" && ($4 == state "/" task ".check.sh" || (index($4, "parked-gate-" task "-") == 1 && index($5, "task=" task " run=") > 0))) drop = 1
+      if (drop) {
+        # A pruned row was never presented, so its observation record must not
+        # outlive it and silence a later identical observation.
+        if ($3 == "check") order[++n] = $3 "\t" $4
+        next
+      }
     }
     { print }
-  ' "$queue" > "$tmp" || { rm -f "$tmp"; fm_lock_release "$lock"; return 1; }
+    END {
+      for (i = 1; i <= n; i++) print order[i] > pruned
+    }
+  ' "$queue" > "$tmp" || { rm -f "$tmp" "$pruned"; fm_lock_release "$lock"; return 1; }
   if ! _fm_atomic_replace "$tmp" "$queue"; then
-    rm -f "$tmp"
+    rm -f "$tmp" "$pruned"
     fm_lock_release "$lock"
     return 1
   fi
+  if [ -s "$pruned" ]; then
+    while IFS=$(printf '\t') read -r kind key; do
+      [ -n "$kind" ] || continue
+      fm_wake_dedupe_forget_locked "$kind" "$key" "$ledger" || true
+    done < "$pruned"
+  fi
+  rm -f "$pruned"
   fm_lock_release "$lock"
 }
 
