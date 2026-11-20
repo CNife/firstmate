@@ -1106,7 +1106,7 @@ secondmate_ring_to_drain() {  # <task> <window>
 secondmate_wake_stall_tick() {
   local now=$(( $(date +%s) )) threshold=$SECONDMATE_WAKE_STALL_SECS
   local meta task kind remote_host home queue row epoch seq row_key marker progress_marker ring_marker progress observed_at observed_key
-  local receipt receipt_dir notify_key queued idle reason episode_alerted already_rung w
+  local receipt receipt_dir notify_key queued idle reason episode_alerted already_rung published w
   # Endpoint metadata admits this queue-loop check; secondmate-liveness owns registered mates whose endpoint is missing or dead.
   for meta in "$STATE"/*.meta; do
     [ -e "$meta" ] || continue
@@ -1189,12 +1189,16 @@ EOF
     notify_key="secondmate-wake-loop-$task-$row_key"
     reason="check: secondmate wake-loop stalled: mate=$task row=$seq idle=${idle}s"
     queued=$(fm_wake_queued_keys check)
+    published=1
     if ! printf '%s\n' "$queued" | grep -Fx "$notify_key" >/dev/null 2>&1; then
       fm_wake_append check "$notify_key" "$reason" || return 1
+      fm_wake_append_published || published=0
     fi
     fm_wake_secondmate_stall_receipt_write "$task" "$row_key" || return 1
     fm_wake_secondmate_stall_marker_write "$task" "$row_key" || return 1
-    wake "$reason"
+    # A row already queued still needs its wake; a suppressed one is unchanged
+    # news the supervisor has already been told.
+    [ "$published" -eq 0 ] || wake "$reason"
   done
   return 0
 }
@@ -1274,9 +1278,14 @@ secondmate_liveness_tick() {
     esac
     if [ -n "$reason" ]; then
       queued=$(fm_wake_queued_keys check)
-      if printf '%s\n' "$queued" | grep -Fx "$notify_key" >/dev/null 2>&1 \
-        || fm_wake_append check "$notify_key" "$reason"; then
+      if printf '%s\n' "$queued" | grep -Fx "$notify_key" >/dev/null 2>&1; then
         [ -n "$first_reason" ] || first_reason=$reason
+      elif fm_wake_append check "$notify_key" "$reason"; then
+        # A suppressed row is an unchanged observation the supervisor already
+        # has; only a published one is worth exiting the cycle for.
+        if fm_wake_append_published; then
+          [ -n "$first_reason" ] || first_reason=$reason
+        fi
       else
         err="check wake row could not be queued: $reason"
       fi
@@ -3057,7 +3066,9 @@ EOF
     fm_wake_append check "open-decision:$due_task:$due_key" "$reason" || return 1
     rows=$(printf '%s' "$rows" | awk -F '\t' -v OFS='\t' -v task="$due_task" -v key="$due_key" \
       -v now="$now" -v delay="$due_delay" '{ if (($1 "") == (task "") && ($2 "") == (key "")) { $4=now; $5=delay } print }') || return 1
-    OPEN_DECISION_REMINDER=$reason
+    if fm_wake_append_published; then
+      OPEN_DECISION_REMINDER=$reason
+    fi
   fi
   tmp=$(mktemp "$STATE/.open-decision-reminders.XXXXXX") || return 1
   if ! printf '%s' "$rows" > "$tmp" || ! mv -f "$tmp" "$ledger"; then
@@ -4067,8 +4078,13 @@ startup_lock_failed() {
   exit 1
 }
 WATCHER_RECOVERY_PENDING=0
+# Which evidence started this recovery episode, kept for the announcement
+# identity below: a stale supervision lock this cycle reclaimed is a different
+# episode from one an announced marker merely resumed.
+WATCHER_RECOVERY_SOURCE=resumed
 if [ -n "${FM_LOCK_RECOVERED_PID:-}" ]; then
   WATCHER_RECOVERY_PENDING=1
+  WATCHER_RECOVERY_SOURCE=reclaimed
 fi
 if [ "${FM_WATCH_HANDLING_SUCCESSOR:-0}" != 1 ] \
   && [ "${FM_WATCH_FOREGROUND_CHECKPOINT:-0}" != 1 ]; then
@@ -4138,7 +4154,7 @@ if ! fm_pr_poll_retirement_recover_all "$STATE" "$SCRIPT_DIR/fm-pr-poll.sh"; the
   reason="check: rejected unauthenticated PR poll retirement receipts:$FM_PR_POLL_RETIREMENT_REJECTED"
   fm_wake_append check pr-poll-retirement "$reason" || exit 1
   touch "$STATE/.last-check"
-  wake "$reason"
+  fm_wake_append_published && wake "$reason"
 fi
 
 # Shared by both the first-notification and already-notified paths below so
@@ -4176,6 +4192,84 @@ rerecord_device_shifted_pr_poll() {  # <id>
   return 0
 }
 
+# 0 when the last recorded cycle handed its wake to the supervisor, or carried on
+# into a healthy successor: either way this cycle continues one conversation
+# with the supervisor. Any other disposition - an interrupted arm, a signal, a
+# failed cycle, or no record at all - means the chain broke and whoever inherits
+# this episode has been told nothing yet. The arm layer owns
+# state/.watch-cycle-exits.log (docs/watcher-continuity.md "Cycle exit log"); this
+# reads its last record and never writes it.
+watch_chain_continues() {
+  local log="$STATE/.watch-cycle-exits.log" verdict
+  [ -s "$log" ] || return 1
+  verdict=$(tail -n 1 "$log" 2>/dev/null | awk -F '\t' '
+    {
+      for (i = 1; i <= NF; i++) {
+        key = $i
+        sub(/=.*/, "", key)
+        value = $i
+        sub(/^[^=]*=/, "", value)
+        field[key] = value
+      }
+    }
+    END {
+      if (field["exit_code"] != "0") { print "no"; exit }
+      if (field["reason"] ~ /^actionable-/ || field["successor"] ~ /^attached:/) { print "yes"; exit }
+      print "no"
+    }')
+  [ "$verdict" = yes ]
+}
+
+# Announce the recovery episode this cycle found, once per episode state inside
+# the unchanged-observation window. The episode state is the marker's recovery
+# generation and the durable queue sequence it covers:
+#   - a close that preserves the generation (...:handling -> pending downtime ->
+#     announced downtime on that generation) announces once instead of once per
+#     supervision cycle, which is what an uninterrupted recovery loop looks like;
+#   - a transition that mints a new generation announces immediately;
+#   - a durable append advances the queue sequence, so work that arrives during a
+#     handling episode announces immediately even though it reuses that episode's
+#     generation.
+# Two more facts that make the announcement news travel in the key: the
+# supervision session (state/.lock line 1) and what started the episode
+# (resumed or reclaimed), because a session that replaced another, or a cycle
+# that had to reclaim a stale lock, has been told nothing.
+# A broken chain outranks the gate entirely: watch_chain_continues owns that
+# test, and its announcement still records the identity so the cycle inheriting
+# it speaks once.
+# The gate is the append invariant's own ledger (bin/fm-wake-lib.sh), so one
+# observation reaches the supervisor once per window whichever channel carries
+# it.
+announce_rearm_resurface() {
+  local reason='check: rearm-resurface' generation='' session='-' key
+  if fm_recovery_marker_snapshot "$WATCHER_DOWNTIME_MARKER"; then
+    generation=${FM_RECOVERY_MARKER_TOKEN##*:}
+  fi
+  # state/.lock line 1 names the session that would receive this wake, exactly as
+  # the extension and away-mode ownership proofs read it.
+  session=$(sed -n '1p' "$STATE/.lock" 2>/dev/null || true)
+  case "$session" in
+    ''|*[!0-9A-Za-z:._-]*) session='-' ;;
+  esac
+  # An append that lands between this read and the gate leaves the key one row
+  # behind, so the next cycle announces that state again; one cycle late is
+  # safe, silent is not.
+  _fm_wake_queue_seq_read
+  key="rearm-resurface:$generation:$FM_WAKE_QUEUE_SEQ_NOW:$session:$WATCHER_RECOVERY_SOURCE"
+  # A chain that broke hands this episode to a cycle that has been told nothing,
+  # so the announcement is news even though the episode state is unchanged: the
+  # difference between the 2026-11-03 storm - successive cycles each handing a
+  # wake back, one conversation with the supervisor - and a supervisor that was
+  # interrupted and needs the episode again. Its identity is still recorded, so
+  # the cycle that inherits it only speaks once.
+  if ! watch_chain_continues; then
+    fm_wake_delivery_once check "$key" "$reason" || true
+    wake "$reason"
+  fi
+  fm_wake_delivery_once check "$key" "$reason" || return 0
+  wake "$reason"
+}
+
 resurface_after_downtime() {
   # Handling successors already have a predecessor-delivered wake on the way.
   # Re-announcing from this cycle is what turned a lost handshake into an
@@ -4189,7 +4283,8 @@ resurface_after_downtime() {
     fi
     [ "$FM_RECOVERY_MARKER_ACTION" = recover ] || return 0
     [ "$FM_RECOVERY_MARKER_QUEUED" = 1 ] || return 0
-    wake "check: rearm-resurface"
+    announce_rearm_resurface
+    return 0
   fi
   if [ "$WATCHER_RECOVERY_PENDING" -ne 1 ]; then
     if ! fm_recovery_marker_arm_check "$WATCHER_DOWNTIME_MARKER"; then
@@ -4198,7 +4293,7 @@ resurface_after_downtime() {
     fi
     [ "$FM_RECOVERY_MARKER_ACTION" = recover ] || return 0
   fi
-  wake "check: rearm-resurface"
+  announce_rearm_resurface
 }
 
 while :; do
@@ -4377,6 +4472,8 @@ while :; do
       FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" run_check_capture "$SCRIPT_DIR/fm-pr-check.sh" scan || exit 1
       # The scan queued each notice itself, before marking it as sent; only a
       # scan cut at the check bound, the line run_check_capture writes, is queued here.
+      # The scan prints a notice on stdout only when its own append published it,
+      # so a suppressed duplicate no longer produces this wake.
       [ -z "$FM_CHECK_RESULT" ] || pr_register_reason="check: pr-register: $FM_CHECK_RESULT"
       [ -z "$FM_CHECK_CUT" ] || fm_wake_append check pr-register "check: pr-register: $FM_CHECK_CUT" || exit 1
     fi
@@ -4571,7 +4668,7 @@ EOF
         pr_poll_control_release || exit 1
         fm_wake_append check "$c" "$reason" || exit 1
         touch "$STATE/.last-check"
-        wake "$reason"
+        fm_wake_append_published && wake "$reason"
       fi
       pr_poll_control_release || exit 1
     done
@@ -4579,7 +4676,7 @@ EOF
       reason="check: rejected unauthenticated state checks:$rejected_checks"
       fm_wake_append check unauthenticated-state-checks "$reason" || exit 1
       touch "$STATE/.last-check"
-      wake "$reason"
+      fm_wake_append_published && wake "$reason"
     fi
     # Parked-on-review lanes, close detection, opt-in automatic parking, and
     # the outcomes of detached park, relaunch, and cleanup actions

@@ -555,8 +555,16 @@ publish_pending() { # task canonical-url record-file
     esac
     fm_lock_acquire_wait "$FM_WAKE_QUEUE_LOCK" || return 1
     if ! fm_wake_queued_keys_locked check | grep -Fx "contribution-$key" >/dev/null; then
-      fm_wake_append_locked check "contribution-$key" "$reason" || status=1
-      [ "$status" -ne 0 ] || emitted=1
+      if fm_wake_append_locked check "contribution-$key" "$reason"; then
+        # Only a published row is reported to the caller's wake collector; a
+        # suppressed one is an unchanged observation the supervisor already has
+        # (docs/watcher-continuity.md "One record per unchanged observation").
+        if fm_wake_append_published; then
+          emitted=1
+        fi
+      else
+        status=1
+      fi
     fi
     fm_lock_release "$FM_WAKE_QUEUE_LOCK" || status=1
     [ "$status" -eq 0 ] || return 1

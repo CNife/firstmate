@@ -85,7 +85,8 @@ rows_file_valid() { fm_wake_grant_rows_valid "$1"; }
 rotate_scratch_locked() {
   local scratch
   for scratch in "$STATE"/.main-eligible-rows.tmp.* "$STATE"/.wake-rows.consume.* \
-    "$STATE"/.wake-queue.retire.* "$STATE"/.wake-queue.ack.* "$STATE"/.wake-queue.actor-view.*; do
+    "$STATE"/.wake-queue.retire.* "$STATE"/.wake-queue.ack.* \
+    "$STATE"/.wake-queue.consumed-rows.* "$STATE"/.wake-queue.actor-view.*; do
     [ -e "$scratch" ] || [ -L "$scratch" ] || continue
     rm -f -- "$scratch"
   done
@@ -955,6 +956,20 @@ if [ -n "$ACK_THROUGH" ]; then
       RECOVERY_ACK_MOVED=true
     fi
   fi
+  # Lift the consumed observations out of the dedupe window before the queue
+  # commit: what this drain consumed is delivered news, so an identical
+  # observation arriving later must publish instead of staying muted. Forgetting
+  # first means a lost ledger rewrite can only leave a duplicate that publishes,
+  # never a row that was consumed and is still treated as unannounced.
+  CONSUMED_ROWS=$(mktemp "$STATE/.wake-queue.consumed-rows.XXXXXX") || exit 1
+  chmod 0600 "$CONSUMED_ROWS" || exit 1
+  awk -F '\t' -v keptfile="$DRAIN_TMP" '
+    BEGIN { while ((getline line < keptfile) > 0) { split(line, f, "\t"); kept[f[2]] = 1 } }
+    NF >= 5 && $2 ~ /^[0-9]+$/ && !($2 in kept) { print }
+  ' "$FM_WAKE_QUEUE" > "$CONSUMED_ROWS" || exit 1
+  fm_wake_dedupe_forget_rows_locked "$CONSUMED_ROWS" || \
+    printf 'wake drain: consumed observations could not be lifted from the dedupe window; identical ones stay muted until it expires\n' >&2
+  rm -f -- "$CONSUMED_ROWS"
   if ! _fm_atomic_replace "$DRAIN_TMP" "$FM_WAKE_QUEUE"; then
     echo "wake drain: acknowledged wakes could not be consumed safely" >&2
     exit 1
