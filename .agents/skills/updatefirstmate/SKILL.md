@@ -4,6 +4,7 @@ description: >-
   Self-update a running firstmate and its secondmates to the latest from origin, or from a configured self-update source.
   Use when the captain invokes /updatefirstmate (e.g. "/updatefirstmate", "update firstmate", "pull the latest firstmate").
 user-invocable: true
+disable-model-invocation: true
 metadata:
   internal: true
 ---
