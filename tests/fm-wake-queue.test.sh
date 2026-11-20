@@ -1378,6 +1378,182 @@ test_empty_prefix_mate_preserves_other_mate_receipt() {
   pass "empty prefix mate cleanup preserves another mate's stall receipt"
 }
 
+# docs/watcher-continuity.md "One record per unchanged observation": repeating a
+# `check` observation that has not changed must not grow the queue, advance its
+# sequence, or republish recovery evidence. The shapes whose repetition is not a
+# re-observation - `signal` and `stale` pointer payloads, heartbeat liveness, and
+# a guarded publisher's own predicate - keep publishing every time. The window is
+# measured from the first published occurrence, so a continuously repeating
+# observation is still reported once per window, and a retracted row forgets its
+# record so its retry is never silenced.
+test_unchanged_observation_publishes_once_per_window() {
+  local dir state out rows before seq_before
+  dir=$(make_case dedupe-window)
+  state="$dir/state"
+  out=$(FM_STATE_OVERRIDE="$state" bash -c '
+    # shellcheck disable=SC1090,SC1091
+    . "$1"
+    always() { return 0; }
+    fm_wake_append check rearm-resurface "check: rearm-resurface"; printf "%s\n" "$FM_WAKE_APPEND_OUTCOME"
+    fm_wake_append check rearm-resurface "check: rearm-resurface"; printf "%s\n" "$FM_WAKE_APPEND_OUTCOME"
+    fm_wake_append check rearm-resurface "check: rearm-resurface (check result advanced)"; printf "%s\n" "$FM_WAKE_APPEND_OUTCOME"
+    fm_wake_append heartbeat heartbeat heartbeat; printf "%s\n" "$FM_WAKE_APPEND_OUTCOME"
+    fm_wake_append heartbeat heartbeat heartbeat; printf "%s\n" "$FM_WAKE_APPEND_OUTCOME"
+    fm_wake_append_guarded always check procevent:src:1 "check: process-event result captured"; printf "%s\n" "$FM_WAKE_APPEND_OUTCOME"
+    fm_wake_append_guarded always check procevent:src:1 "check: process-event result captured"; printf "%s\n" "$FM_WAKE_APPEND_OUTCOME"
+    fm_wake_append signal scout.turn-ended "signal: /x/scout.turn-ended"; printf "%s\n" "$FM_WAKE_APPEND_OUTCOME"
+    fm_wake_append signal scout.turn-ended "signal: /x/scout.turn-ended"; printf "%s\n" "$FM_WAKE_APPEND_OUTCOME"
+    fm_wake_append stale window-a "stale: window-a"; printf "%s\n" "$FM_WAKE_APPEND_OUTCOME"
+    fm_wake_append stale window-a "stale: window-a"; printf "%s\n" "$FM_WAKE_APPEND_OUTCOME"
+  ' _ "$ROOT/bin/fm-wake-lib.sh") || fail "the unchanged-observation fixture could not append"
+  [ "$(printf '%s\n' "$out" | sed -n '1p')" = appended ] || fail "the first observation was not published"
+  [ "$(printf '%s\n' "$out" | sed -n '2p')" = suppressed ] \
+    || fail "an unchanged check observation was published a second time"
+  [ "$(printf '%s\n' "$out" | sed -n '3p')" = appended ] \
+    || fail "a changed payload was suppressed as an unchanged observation"
+  [ "$(printf '%s\n' "$out" | sed -n '4p;5p' | sort -u)" = appended ] \
+    || fail "a heartbeat repeat was suppressed, which would mute the liveness cadence"
+  [ "$(printf '%s\n' "$out" | sed -n '6p;7p' | sort -u)" = appended ] \
+    || fail "a guarded append was suppressed, which would mute process-event replay"
+  [ "$(printf '%s\n' "$out" | sed -n '8p;9p' | sort -u)" = appended ] \
+    || fail "a repeated turn-end signal was suppressed, which would silence a new event"
+  [ "$(printf '%s\n' "$out" | sed -n '10p;11p' | sort -u)" = appended ] \
+    || fail "a repeated bare stale row was suppressed, which would silence a replacement declared wait"
+  [ "$(grep -c -F "$(printf '\tcheck\trearm-resurface\t')" "$state/.wake-queue")" = 2 ] \
+    || fail "the queue does not hold exactly one check row per distinct observation: $(cat "$state/.wake-queue")"
+
+  # A suppressed append publishes no recovery evidence and consumes no sequence.
+  printf 'acked:downtime:1.2.3\n' > "$state/.watcher-down"
+  FM_STATE_OVERRIDE="$state" bash -c '. "$1"; fm_wake_append check supervisor-probe "check: supervisor probe"' \
+    _ "$ROOT/bin/fm-wake-lib.sh" || fail "could not publish the probe observation"
+  rows=$(awk 'END { print NR + 0 }' "$state/.wake-queue")
+  seq_before=$(cat "$state/.wake-queue.seq")
+  before=$(cat "$state/.watcher-down")
+  FM_STATE_OVERRIDE="$state" bash -c '. "$1"; fm_wake_append check supervisor-probe "check: supervisor probe"' \
+    _ "$ROOT/bin/fm-wake-lib.sh" || fail "the suppressed repeat failed instead of returning success"
+  [ "$(awk 'END { print NR + 0 }' "$state/.wake-queue")" = "$rows" ] \
+    || fail "a suppressed repeat grew the queue"
+  [ "$(cat "$state/.wake-queue.seq")" = "$seq_before" ] \
+    || fail "a suppressed repeat advanced the queue sequence, which would reopen a recovery episode"
+  [ "$(cat "$state/.watcher-down")" = "$before" ] \
+    || fail "a suppressed repeat republished recovery evidence"
+
+  # A retracted publish forgets its record: a rollback that removes the row must
+  # not leave a window that would silence the retry.
+  FM_STATE_OVERRIDE="$state" bash -c '. "$1"; fm_wake_dedupe_forget_locked check supervisor-probe' \
+    _ "$ROOT/bin/fm-wake-lib.sh" || fail "the observation record could not be forgotten"
+  FM_STATE_OVERRIDE="$state" bash -c '. "$1"; fm_wake_append check supervisor-probe "check: supervisor probe"; printf "%s\n" "$FM_WAKE_APPEND_OUTCOME"' \
+    _ "$ROOT/bin/fm-wake-lib.sh" | grep -qx appended \
+    || fail "a retried observation stayed suppressed after its record was forgotten"
+
+  # Expiry: the window starts at the first published observation, so an
+  # observation still repeating after it is reported again.
+  out=$(FM_STATE_OVERRIDE="$state" FM_WAKE_DEDUPE_WINDOW_SECS=1 bash -c '
+    # shellcheck disable=SC1090,SC1091
+    . "$1"
+    fm_wake_append check window-b "check: window-b"; printf "%s\n" "$FM_WAKE_APPEND_OUTCOME"
+    fm_wake_append check window-b "check: window-b"; printf "%s\n" "$FM_WAKE_APPEND_OUTCOME"
+    sleep 2
+    fm_wake_append check window-b "check: window-b"; printf "%s\n" "$FM_WAKE_APPEND_OUTCOME"
+  ' _ "$ROOT/bin/fm-wake-lib.sh") || fail "the window-expiry fixture could not append"
+  [ "$(printf '%s\n' "$out" | sed -n '1p')" = appended ] || fail "the first window observation was not published"
+  [ "$(printf '%s\n' "$out" | sed -n '2p')" = suppressed ] || fail "the repeat inside the window was published"
+  [ "$(printf '%s\n' "$out" | sed -n '3p')" = appended ] \
+    || fail "an observation repeating past its window was never published again"
+  pass "unchanged check observations publish once per window, without muting signals, stale pointers, heartbeats, or process-event replay"
+}
+
+# The window collapses duplicates of an observation the supervisor has not
+# consumed yet. Consumption is delivery: once the drain acknowledges the row, an
+# identical observation arriving later is fresh news and must publish, or a check
+# re-reporting the same line every sweep would go silent - and, because the wake
+# is what ends the cycle, block the watcher - for the rest of the window.
+test_consumed_observation_publishes_again() {
+  local dir state out gen drained
+  dir=$(make_case dedupe-consumed)
+  state="$dir/state"
+  FM_STATE_OVERRIDE="$state" bash -c '. "$1"; fm_wake_append check consumed-probe "check: consumed probe"' \
+    _ "$ROOT/bin/fm-wake-lib.sh" || fail "could not publish the consumed observation"
+  FM_STATE_OVERRIDE="$state" bash -c '. "$1"; fm_wake_append check consumed-probe "check: consumed probe"; printf "%s\n" "$FM_WAKE_APPEND_OUTCOME"' \
+    _ "$ROOT/bin/fm-wake-lib.sh" | grep -qx suppressed \
+    || fail "an unconsumed identical observation was published again"
+  drained=$(FM_STATE_OVERRIDE="$state" "$DRAIN" 2>&1) || fail "the presentation drain failed"
+  gen=$(printf '%s\n' "$drained" \
+    | sed -n 's/^WAKE_ACK_REQUIRED:.*--recovery-generation \([A-Za-z0-9._-][A-Za-z0-9._-]*\)$/\1/p')
+  [ -n "$gen" ] || fail "the drain named no recovery generation to acknowledge"
+  FM_STATE_OVERRIDE="$state" "$DRAIN" --ack-through 1 --recovery-generation "$gen" \
+    || fail "the acknowledgement failed"
+  out=$(FM_STATE_OVERRIDE="$state" bash -c '. "$1"; fm_wake_append check consumed-probe "check: consumed probe"; printf "%s\n" "$FM_WAKE_APPEND_OUTCOME"' \
+    _ "$ROOT/bin/fm-wake-lib.sh") || fail "the post-acknowledgement append failed"
+  [ "$out" = appended ] \
+    || fail "an observation the supervisor consumed stayed muted: the window outlived its delivery"
+  pass "a consumed observation publishes again while an unconsumed pile-up stays suppressed"
+}
+
+# The delivery half of the same invariant: a wake delivered outside the queue
+# runs the same window over the same ledger, and its identity belongs to the
+# publisher so a new episode of one reason still speaks immediately. A
+# republished recovery generation is one episode - the 2026-11-03 storm
+# delivered 59 byte-identical `check: rearm-resurface` wakes this gate collapses
+# to one - while a freshly minted generation is genuinely new work.
+test_unchanged_observation_gates_direct_delivery() {
+  local dir state out before
+  dir=$(make_case dedupe-delivery)
+  state="$dir/state"
+  out=$(FM_STATE_OVERRIDE="$state" bash -c '
+    # shellcheck disable=SC1090,SC1091
+    . "$1"
+    deliver() { if fm_wake_delivery_once check "$1" "check: rearm-resurface"; then printf "deliver\n"; else printf "muted\n"; fi; }
+    deliver "rearm-resurface:episode-one"
+    deliver "rearm-resurface:episode-one"
+    deliver "rearm-resurface:episode-two"
+    fm_wake_append check "rearm-resurface:episode-two" "check: rearm-resurface"; printf "%s\n" "$FM_WAKE_APPEND_OUTCOME"
+    fm_wake_append check survivor "check: survivor"; printf "%s\n" "$FM_WAKE_APPEND_OUTCOME"
+    fm_wake_append_published && printf "published\n" || printf "suppressed\n"
+  ' _ "$ROOT/bin/fm-wake-lib.sh") || fail "the direct-delivery fixture could not run"
+  [ "$(printf '%s\n' "$out" | sed -n '1p')" = deliver ] || fail "the first direct delivery was muted"
+  [ "$(printf '%s\n' "$out" | sed -n '2p')" = muted ] \
+    || fail "a repeated direct delivery inside the window was not muted"
+  [ "$(printf '%s\n' "$out" | sed -n '3p')" = deliver ] \
+    || fail "a fresh episode of the same reason was muted by the previous episode"
+  [ "$(printf '%s\n' "$out" | sed -n '4p')" = suppressed ] \
+    || fail "the queue channel republished an observation the direct channel had already delivered"
+  [ "$(printf '%s\n' "$out" | sed -n '5p;6p' | sort -u)" = "$(printf 'appended\npublished')" ] \
+    || fail "a published append no longer reports itself as published"
+  [ "$(grep -c -F "$(printf '\tcheck\tsurvivor\t')" "$state/.wake-queue")" = 1 ] \
+    || fail "the published probe did not land exactly one row: $(cat "$state/.wake-queue")"
+  [ "$(awk 'END { print NR + 0 }' "$state/.wake-queue")" = 1 ] \
+    || fail "a suppressed append or delivery wrote a row: $(cat "$state/.wake-queue")"
+
+  # The gate is inert when the window is off, so one switch rolls it back.
+  out=$(FM_STATE_OVERRIDE="$state" FM_WAKE_DEDUPE_WINDOW_SECS=0 bash -c '
+    # shellcheck disable=SC1090,SC1091
+    . "$1"
+    fm_wake_delivery_once check "rearm-resurface:episode-three" "check: rearm-resurface" && printf "deliver\n" || printf "muted\n"
+    fm_wake_delivery_once check "rearm-resurface:episode-three" "check: rearm-resurface" && printf "deliver\n" || printf "muted\n"
+  ' _ "$ROOT/bin/fm-wake-lib.sh") || fail "the window-off fixture could not run"
+  [ "$(printf '%s\n' "$out" | sort -u)" = deliver ] \
+    || fail "FM_WAKE_DEDUPE_WINDOW_SECS=0 did not turn the delivery gate off"
+
+  # Marker interaction: a published append opens a fresh pending episode as
+  # documented, while a suppressed repeat must leave the marker untouched, so a
+  # duplicate can never rewrite recovery evidence behind the announcement
+  # sequence that bounds re-announcement.
+  printf 'announced:downtime:announced-fixture\n' > "$state/.watcher-down"
+  FM_STATE_OVERRIDE="$state" bash -c '. "$1"; fm_wake_append check announced-probe "check: announced probe"' \
+    _ "$ROOT/bin/fm-wake-lib.sh" || fail "could not publish the announced-episode probe"
+  case "$(cat "$state/.watcher-down")" in
+    pending:downtime:*) ;;
+    *) fail "a published append did not open a fresh pending episode: $(cat "$state/.watcher-down")" ;;
+  esac
+  before=$(cat "$state/.watcher-down")
+  FM_STATE_OVERRIDE="$state" bash -c '. "$1"; fm_wake_append check announced-probe "check: announced probe"' \
+    _ "$ROOT/bin/fm-wake-lib.sh" || fail "the suppressed repeat failed instead of returning success"
+  [ "$(cat "$state/.watcher-down")" = "$before" ] \
+    || fail "a suppressed repeat rewrote the recovery marker: $(cat "$state/.watcher-down")"
+  pass "direct deliveries share the unchanged-observation window, and a suppressed repeat never rewrites recovery evidence"
+}
+
 # The drain runs at the top of every wake-handling turn, so it also asserts
 # watcher liveness via fm-guard.sh: a lapsed re-arm chain then surfaces even on a
 # plain drain-and-handle turn that runs no other supervision script. It must warn
@@ -3894,6 +4070,9 @@ test_multiline_check_output_wakes_as_one_line
 test_atomic_double_drain
 test_drain_dedupes_obvious_duplicates
 test_drain_presents_every_distinct_check_payload
+test_unchanged_observation_publishes_once_per_window
+test_consumed_observation_publishes_again
+test_unchanged_observation_gates_direct_delivery
 test_drain_asserts_watcher_liveness
 test_structural_signal_enrichment_preserves_raw_rows
 test_enrichment_preserves_all_unread_lines_and_status_file_failures
