@@ -481,9 +481,19 @@ out=$(pe "$H2" reconcile)
 assert_contains "$out" "published=1" "a durably captured but unhandled result is announced after restart"
 assert_contains "$(wake_payloads "$H2")" "procevent lavish src-cut 7" "durable adapter identity survives without a registration"
 assert_absent "$H2/state/procevent-inbox/src-cut.7.handled" "recovery alone never marks the recovered result handled"
+
+# While that row is still queued, reconciling again must publish nothing: the
+# queued row IS the announcement. Republishing a duplicate on every reconcile
+# grew the queue one row per watcher poll and re-opened the recovery episode on
+# every cycle, which is the wake storm this pins against.
+out=$(pe "$H2" reconcile)
+assert_contains "$out" "published=0" "reconcile with the announcement still queued publishes nothing"
+[ "$(wake_payloads "$H2" | grep -c 'procevent lavish src-cut 7')" = 1 ] \
+  || fail "repeat reconcile duplicated an announcement that was still queued"
+
 mv "$H2/state/.wake-queue" "$H2/state/.wake-queue.drained-1"
 out=$(pe "$H2" reconcile)
-assert_contains "$out" "published=1" "an unhandled result is re-announced on every reconcile, not only the first"
+assert_contains "$out" "published=1" "an unhandled result is re-announced once its queued announcement is drained"
 assert_contains "$(wake_payloads "$H2")" "procevent lavish src-cut 7" "the repeat wake preserves its deduplication identity"
 [ "$(count_results "$H2" src-cut)" = 1 ] || fail "repeat re-announcement created a second durable copy"
 mv "$H2/state/.wake-queue" "$H2/state/.wake-queue.drained-2"
@@ -502,6 +512,33 @@ case "$repeat_out" in
   handled:*) fail "a repeat acknowledgement re-authorized a second handled effect: $repeat_out" ;;
 esac
 pass "an unhandled result survives restart and repeat drains, and only explicit acknowledgement stops its re-announcement"
+
+# --- a bounded announcement still reports interrupted handling --------------
+# While its row is queued, reconcile appends nothing - the queue already holds
+# the announcement. A drain that began handling and died before acknowledging
+# must still reach the next supervision cycle, though, and the recovery episode
+# is what carries that report: re-opened as pending downtime on its own
+# generation, the next arm check announces it exactly once. The queued row is
+# never duplicated to achieve it.
+HH="$TMP_ROOT/handling-reopen"; new_home "$HH"
+mkdir -p "$HH/state/procevent-inbox"
+printf 'interrupted result\n' > "$HH/state/procevent-inbox/int-src.1.result"
+printf 'lavish\n' > "$HH/state/procevent-inbox/int-src.1.adapter"
+chmod 0600 "$HH/state/procevent-inbox/int-src.1.result" "$HH/state/procevent-inbox/int-src.1.adapter"
+out=$(pe "$HH" reconcile)
+assert_contains "$out" "published=1" "the interrupted-handling fixture published no announcement"
+printf 'announced:handling:test.1.interrupted\n' > "$HH/state/.watcher-down"
+out=$(pe "$HH" reconcile)
+assert_contains "$out" "published=0" "interrupted handling re-appends no announcement that is still queued"
+[ "$(cat "$HH/state/.watcher-down" 2>/dev/null || true)" = "pending:downtime:test.1.interrupted" ] \
+  || fail "interrupted handling was not re-opened as pending downtime on its own generation: $(cat "$HH/state/.watcher-down" 2>/dev/null)"
+[ "$(wake_payloads "$HH" | grep -c 'procevent lavish int-src 1')" = 1 ] \
+  || fail "re-opening the episode duplicated the queued announcement"
+out=$(pe "$HH" reconcile)
+assert_contains "$out" "published=0" "a re-opened episode keeps reconciling without announcing"
+[ "$(cat "$HH/state/.watcher-down" 2>/dev/null || true)" = "pending:downtime:test.1.interrupted" ] \
+  || fail "a second reconcile re-opened an episode that was already pending"
+pass "a still-queued announcement reports interrupted handling through its recovery episode, never a duplicate row"
 
 HRACE="$TMP_ROOT/hrace"; new_home "$HRACE"
 mkdir -p "$HRACE/state/procevent-inbox"
@@ -684,7 +721,10 @@ TERMINAL_RESULT=$(first_result "$HTERM" ends-src || true)
 assert_grep 'terminal payload' "$TERMINAL_RESULT" "automatic retirement retains the captured output verbatim"
 out=$(pe_adapter "$HTERM" reconcile)
 assert_contains "$out" "started=0" "a retired terminal source is never restarted"
-assert_contains "$out" "published=1" "an unhandled terminal result is still re-announced until acknowledged"
+assert_contains "$out" "published=0" "a terminal result whose announcement is still queued is not re-published"
+mv "$HTERM/state/.wake-queue" "$HTERM/state/.wake-queue.drained"
+out=$(pe_adapter "$HTERM" reconcile)
+assert_contains "$out" "published=1" "an unhandled terminal result is re-announced once its queued announcement is drained"
 [ "$(count_results "$HTERM" ends-src)" = 1 ] || fail "a retired terminal source ran its poll again"
 out=$(pe_adapter "$HTERM" retire ends-src)
 assert_contains "$out" "retired: ends-src" "explicit retirement stays supported and idempotent after automatic retirement"

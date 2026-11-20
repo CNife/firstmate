@@ -1436,6 +1436,46 @@ _fm_recovery_marker_reopen_announced() {
   fm_lock_release "$FM_WAKE_QUEUE_LOCK"
 }
 
+# Re-open a handling generation a drain began and never acknowledged as pending
+# downtime on the SAME generation (docs/watcher-continuity.md "Generation
+# reuse" owns the transition). A durable publisher whose announcement is
+# already queued cannot reach it through a queue append, because it appends
+# nothing: the queued row already is the announcement. Reporting the episode
+# anyway is what gives the next arm check exactly one recovery presentation of
+# work whose handling was interrupted, while the outstanding generation-bound
+# acknowledgement stays valid.
+# Returns 0 when a handling generation was re-opened, 3 when no such generation
+# is open - the caller has nothing to report - and 1 when the transition could
+# not be persisted.
+_fm_recovery_marker_reopen_handling() {  # <marker> [bound]
+  local marker=$1 bound=${2:-} lock line
+  lock="${marker}.lock"
+  if [ -n "$bound" ]; then
+    fm_lock_acquire_wait_max "$lock" "$bound" || return 1
+  else
+    fm_lock_acquire_wait "$lock" || return 1
+  fi
+  if ! fm_recovery_marker_read "$marker"; then
+    fm_lock_release "$lock"
+    return 3
+  fi
+  line=$FM_RECOVERY_MARKER_TOKEN
+  case "$line" in
+    pending:handling:*|announced:handling:*) ;;
+    *)
+      fm_lock_release "$lock"
+      return 3
+      ;;
+  esac
+  if ! _fm_recovery_marker_write_locked "$marker" downtime "${line##*:}"; then
+    fm_lock_release "$lock"
+    return 1
+  fi
+  # Output read by sourcing callers after this function returns.
+  FM_RECOVERY_MARKER_TOKEN="pending:downtime:${line##*:}"
+  fm_lock_release "$lock"
+}
+
 # The handover rule for a watcher stopped by bin/fm-watch-arm.sh --take-over
 # (docs/watcher-continuity.md "Generation reuse" owns it). The snapshot reads
 # the marker token and the queue's append sequence under both locks before the
@@ -1506,6 +1546,9 @@ fm_recovery_transition() {
     reopen-announced)
       _fm_recovery_marker_reopen_announced "$marker" "$bound"
       ;;
+    reopen-handling)
+      _fm_recovery_marker_reopen_handling "$marker" "$bound"
+      ;;
     handling-settled)
       _fm_recovery_marker_handling_settled "$marker"
       ;;
@@ -1567,6 +1610,10 @@ fm_recovery_marker_arm_check() {
 
 fm_recovery_marker_reopen_announced() {
   fm_recovery_transition "$1" reopen-announced "" "" "${2:-}"
+}
+
+fm_recovery_marker_reopen_handling() {
+  fm_recovery_transition "$1" reopen-handling "" "" "${2:-}"
 }
 
 fm_recovery_marker_handover_restore() {  # <marker> <snapshot-token> <snapshot-seq>
@@ -3015,6 +3062,19 @@ fm_wake_queued_carries_locked() {
   [ -n "$needle" ] || return 1
   awk -F '\t' -v kind="$kind" -v key="$key" -v needle="$needle" \
     'NF >= 5 && $3 == kind && $4 == key && index($5, needle) { found = 1; exit }
+     END { exit !found }' "$FM_WAKE_QUEUE" 2>/dev/null
+}
+
+# fm_wake_queued_key_locked: 0 iff an unacknowledged queued row of <kind> has
+# exactly <key>. For a publisher whose re-announcement must stay bounded by the
+# durable queue itself: while its row is still queued the announcement already
+# exists, so publishing another one only grows the queue (one duplicate per
+# supervisor cycle) and republishes the recovery episode that quiescence cannot
+# consume. <kind> <key>
+fm_wake_queued_key_locked() {
+  local kind=$1 key=$2
+  awk -F '\t' -v kind="$kind" -v key="$key" \
+    'NF >= 5 && $3 == kind && $4 == key { found = 1; exit }
      END { exit !found }' "$FM_WAKE_QUEUE" 2>/dev/null
 }
 
