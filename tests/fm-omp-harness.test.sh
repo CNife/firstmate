@@ -29,7 +29,7 @@
 #   6. The turn-end guard extension compels one continuation on exit 2 and
 #      stands down when the payload already carries stop_hook_active.
 #   7. The watch extension arms through fm_watch_arm_omp and delivers an
-#      actionable close as one follow-up.
+#      actionable close as one steered wake.
 set -u
 
 # shellcheck source=tests/fixtures.sh
@@ -755,9 +755,9 @@ if (marker[1] !== String(process.pid)) throw new Error("loaded marker must recor
 const again = await tool.execute();
 if (!/^watcher: unchanged - omp extension already owns an arm child/.test(again.content[0].text)) throw new Error(`redundant arm was not an ownership no-op: ${again.content[0].text}`);
 await new Promise((r) => setTimeout(r, 2500));
-if (sent.length !== 1) throw new Error(`expected one follow-up wake, saw ${sent.length}: ${JSON.stringify(sent)}`);
+if (sent.length !== 1) throw new Error(`expected one steered wake, saw ${sent.length}: ${JSON.stringify(sent)}`);
 if (!sent[0].m.startsWith("⁣FIRSTMATE_OP: v1 watcher: FIRSTMATE WATCHER WAKE: signal: omp-e2e done")) throw new Error(`unexpected wake text: ${sent[0].m}`);
-if (sent[0].o?.deliverAs !== "followUp") throw new Error("wake must be delivered as a follow-up");
+if (sent[0].o?.deliverAs !== "steer") throw new Error("wake must be delivered as a steer");
 // The wake is consumed when omp starts the next run with that exact prompt.
 await handlers.get("before_agent_start")({ type: "before_agent_start", prompt: sent[0].m }, {});
 await handlers.get("session_shutdown")({}, {});
@@ -768,7 +768,7 @@ EOF
   status=$?
   expect_code 0 "$status" "omp watch extension contract: $out"
   [ -z "$out" ] || fail "omp watch extension test printed output: $out"
-  pass ".omp watch extension: fm_watch_arm_omp arms once, repeats as a no-op, and delivers an actionable close as one follow-up"
+  pass ".omp watch extension: fm_watch_arm_omp arms once, repeats as a no-op, and delivers an actionable close as one steer"
 }
 
 # A replay can accumulate the same wake many times: an undrained notification
@@ -1151,13 +1151,13 @@ if (!/predecessor=[0-9]+$/.test(hosts[1])) throw new Error(`the successor host d
 if (!rows.includes(`confirmed generation=gen-2 watcher=${hosts[1].replace(/^host=([0-9]+).*/, "$1")}`)) {
   throw new Error(`the handling handoff was not confirmed against the successor host's cycle: ${rows.join(" | ")}`);
 }
-if (sent.length !== 1) throw new Error(`expected one follow-up wake, saw ${sent.length}: ${JSON.stringify(sent)}`);
+if (sent.length !== 1) throw new Error(`expected one steered wake, saw ${sent.length}: ${JSON.stringify(sent)}`);
 for (const needle of [
   "signal: omp-host done",
   "supervision-host: the away session could not take this wake: fixture; this wake is yours",
   "supervision-host: outcome 1 for demo [captain]: fixture",
 ]) {
-  if (!sent[0].m.includes(needle)) throw new Error(`the follow-up lacks '${needle}': ${sent[0].m}`);
+  if (!sent[0].m.includes(needle)) throw new Error(`the wake lacks '${needle}': ${sent[0].m}`);
 }
 const awayNote = sent[0].m.includes("not from the captain: it is not a return");
 if (process.env.RECORD_KIND === "quiet" ? awayNote : !awayNote) {
@@ -1272,10 +1272,10 @@ const mod = await import(pathToFileURL(process.env.EXT).href);
 mod.default(pi);
 await tool.execute();
 for (let i = 0; i < 60 && sent.length < 1; i += 1) await new Promise((r) => setTimeout(r, 100));
-if (sent.length !== 1) throw new Error(`expected one boundary follow-up, saw ${sent.length}: ${JSON.stringify(sent)}`);
+if (sent.length !== 1) throw new Error(`expected one boundary wake, saw ${sent.length}: ${JSON.stringify(sent)}`);
 const boundary = "supervision-host: outcome 1 for demo [captain]: fixture boundary";
-if (!sent[0].m.includes(boundary)) throw new Error(`the follow-up lacks the boundary line: ${sent[0].m}`);
-// The session is replaced before omp consumes the boundary follow-up.
+if (!sent[0].m.includes(boundary)) throw new Error(`the wake lacks the boundary line: ${sent[0].m}`);
+// The session is replaced before omp consumes the boundary wake.
 await handlers.get("session_shutdown")({}, {});
 const stored = JSON.parse(readFileSync(handoff, "utf8"));
 if (stored.pending.length !== 1 || !stored.pending[0].message.includes(boundary)) {
@@ -1301,7 +1301,7 @@ EOF
 # A host whose exit reaches the extension in separate stream chunks is
 # delivered once at its close: a successor host whose status and signal lines
 # land while the previous wake is still being delivered, with its outcome lines
-# after a pause, reaches main as one follow-up carrying both.
+# after a pause, reaches main as one wake carrying both.
 test_watch_extension_delivers_a_split_host_close_whole() {
   local repo home log out status
   repo="$TMP_ROOT/watch-host-split/repo"; home="$TMP_ROOT/watch-host-split/home"; log="$TMP_ROOT/watch-host-split/arm.log"
@@ -1352,7 +1352,7 @@ mod.default(pi);
 await tool.execute();
 for (let i = 0; i < 80 && sent.length < 2; i += 1) await new Promise((r) => setTimeout(r, 100));
 const second = sent.filter((item) => item.m.includes("signal: omp-host second"));
-if (second.length !== 1) throw new Error(`expected one follow-up for the split close, saw ${second.length}: ${JSON.stringify(sent)}`);
+if (second.length !== 1) throw new Error(`expected one wake for the split close, saw ${second.length}: ${JSON.stringify(sent)}`);
 if (!second[0].m.includes("supervision-host: outcome 2 for demo [captain]: fixture split")) {
   throw new Error(`the split close was delivered without its outcome line: ${second[0].m}`);
 }
@@ -1364,7 +1364,7 @@ EOF
   status=$?
   expect_code 0 "$status" "omp watch extension split host close: $out"
   [ -z "$out" ] || fail "omp watch extension split host close test printed output: $out"
-  pass ".omp watch extension: a host close split across stream chunks reaches main as one whole follow-up"
+  pass ".omp watch extension: a host close split across stream chunks reaches main as one whole wake"
 }
 
 # omp merges queued follow-ups into one prompt or one text part joined by a
