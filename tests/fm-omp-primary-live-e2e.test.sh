@@ -20,7 +20,7 @@
 #   2. the session-start digest reaches model context before the first turn
 #      and the session lock names the omp process (ancestry detection);
 #   3. fm_watch_arm_omp starts a real watcher, an actionable close spawns a
-#      ledger-linked successor, and the wake arrives as one follow-up turn;
+#      ledger-linked successor, and the wake arrives as one steered turn;
 #   4. with the successor watcher frozen until its beacon passes the lab grace,
 #      the next turn end is genuinely unsupervised, so session_stop must compel
 #      the turn-end guard continuation and the model reaches for the tool.
@@ -219,11 +219,14 @@ wait_for_file() {  # <path> <attempts>
 # tool-execution frames rather than from text, because a tool result is echoed
 # by several frame kinds. omp exposes extension tools to some models (verified:
 # the openai-codex family on 18.1.11) through its virtual-file bridge, where the
-# model invokes the tool by WRITING xd://<tool-name>; a direct call and a bridge
-# write are the same invocation and are counted together.
+# model invokes the tool by WRITING xd://<tool-name>, and to others (verified:
+# the magpie family on 19.1.1) through its bash tool-command bridge, where the
+# model runs the bare name as a command, or its eval sandbox, where the model
+# calls `tool.<name>()`; every shape is the same invocation and they are
+# counted together.
 tool_call_count() {  # <tool-name>
   local n
-  n=$(jq -r --arg t "$1" 'select(.type == "tool_execution_start" and (.toolName == $t or (.toolName == "write" and (.args.path // "") == ("xd://" + $t)))) | .type' "$RPC_LOG" 2>/dev/null | grep -c . 2>/dev/null) || true
+  n=$(jq -r --arg t "$1" 'select(.type == "tool_execution_start" and (.toolName == $t or (.toolName == "write" and (.args.path // "") == ("xd://" + $t)) or (.toolName == "bash" and (.args.command // "") == $t) or (.toolName == "eval" and ((.args.code // "") | contains("tool." + $t))))) | .type' "$RPC_LOG" 2>/dev/null | grep -c . 2>/dev/null) || true
   printf '%s' "${n:-0}"
 }
 
@@ -302,7 +305,7 @@ while [ "$i" -lt 240 ]; do
 done
 grep -Eq 'reason=actionable-signal.*successor=started:[0-9]+' "$PROJECT/state/.watch-cycle-exits.log" 2>/dev/null \
   || fail "omp extension did not start and ledger-link a successor after the actionable close"
-wait_for_log "FIRSTMATE WATCHER WAKE: signal:" 240 || fail "the actionable close was not delivered to main as a watcher follow-up"
+wait_for_log "FIRSTMATE WATCHER WAKE: signal:" 240 || fail "the actionable close was not delivered to main as a watcher wake"
 wait_for_agent_ends 3 360 || fail "omp did not finish the wake turn"
 arm_calls=$(tool_call_count fm_watch_arm_omp)
 [ "$arm_calls" -eq 1 ] || fail "the model re-armed from memory instead of the extension (fm_watch_arm_omp call count $arm_calls)"
@@ -322,7 +325,14 @@ kill -STOP "$successor_pid" 2>/dev/null || fail "could not freeze the successor 
 thaw() { kill -CONT "$successor_pid" 2>/dev/null || true; }
 i=0
 while [ "$i" -lt 60 ]; do
-  age=$(( $(date +%s) - $(stat -f %m "$PROJECT/state/.last-watcher-beat" 2>/dev/null || stat -c %Y "$PROJECT/state/.last-watcher-beat" 2>/dev/null || date +%s) ))
+  # GNU `stat -f` is filesystem stat and prints a `File:` line instead of the
+  # mtime, so each platform asks its own form rather than chaining them.
+  if [ "$(uname)" = Darwin ]; then
+    beat=$(stat -f %m "$PROJECT/state/.last-watcher-beat" 2>/dev/null || date +%s)
+  else
+    beat=$(stat -c %Y "$PROJECT/state/.last-watcher-beat" 2>/dev/null || date +%s)
+  fi
+  age=$(( $(date +%s) - beat ))
   [ "$age" -gt "$GUARD_GRACE" ] && break
   sleep 1
   i=$((i + 1))
