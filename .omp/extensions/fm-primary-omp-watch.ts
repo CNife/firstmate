@@ -6,8 +6,8 @@
 //   - omp auto-discovers this file from <cwd>/.omp/extensions with no trust
 //     gate, so an omp primary or secondmate started inside its home loads it
 //     without -e (naming it both ways loads it twice - verified, omp 18.1.11).
-//   - pi.sendUserMessage returns synchronously (no promise) in omp, so "Pi
-//     accepted the follow-up" collapses to "the call returned"; consumption is
+//   - pi.sendUserMessage returns synchronously (no promise) in omp, so "omp
+//     accepted the wake" collapses to "the call returned"; consumption is
 //     still tracked at before_agent_start / message_start exactly as on Pi.
 //   - omp reports no session_shutdown reason, so EVERY shutdown with a pending
 //     actionable close persists the replacement handoff and the next owning
@@ -48,15 +48,21 @@
 // Stale callbacks from a prior generation are no-ops against the active replacement.
 //
 // Delivery versus consumption (stated once here):
-// A main follow-up is delivered once omp accepts it (sendUserMessage returns).
-// The successor pipeline never waits for the model to read it: a follow-up
-// queued while main is streaming joins the running run without ever raising
-// before_agent_start, so waiting on that event stalls every later close.
-// Consumption is tracked only so a replacement can replay a follow-up omp had
-// not consumed. An idle main consumes at before_agent_start; a streaming main
-// consumes at the user message_start carrying the exact wake text, and several
-// wakes omp merged into one message each count; either event finishes the
-// pending record, and a still-unconsumed record rides the replacement handoff.
+// A main wake is delivered as a steer once omp admits it (sendUserMessage
+// returns). It must not be a follow-up: omp auto-resumes a queued follow-up
+// only when the context tail is an assistant or toolResult message, so a
+// follow-up parked behind the custom session-start digest this repository's
+// turn-end guard injects after an idle compact (or behind a record a user
+// interrupt left) waits in the composer for a human prompt. A steer resumes
+// from any tail: idle, omp schedules one queued-message-drain continue that
+// starts a turn at once; while main is streaming, it injects at the next
+// model boundary of the running run and never raises before_agent_start, so
+// waiting on that event stalls every later close. Consumption is tracked only
+// so a replacement can replay a wake omp had not consumed. An idle main
+// consumes at before_agent_start; a streaming main consumes at the user
+// message_start carrying the exact wake text, and several wakes omp merged
+// into one message each count; either event finishes the pending record, and
+// a still-unconsumed record rides the replacement handoff.
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
@@ -122,7 +128,7 @@ type SessionGeneration = {
   seq: number;
   pendingActionables: PendingActionableClose[];
   cleanupFailure: string;
-  // Main follow-ups omp has accepted but not yet consumed, by pending token.
+  // Main wakes omp has accepted but not yet consumed, by pending token.
   // Never cleared at shutdown: a delivery continuation that runs after the
   // replacement began reads it to tell a main-queued wake (replayed) from a
   // branch-handled one (finished).
@@ -589,25 +595,25 @@ export default function (pi: ExtensionAPI) {
     );
     if (pending) owner.unconsumedWakes.set(pending.token, { content, pending });
     try {
-      await pi.sendUserMessage(content, { deliverAs: "followUp" });
+      await pi.sendUserMessage(content, { deliverAs: "steer" });
     } catch (error) {
       if (pending) owner.unconsumedWakes.delete(pending.token);
       throw error;
     }
     // Accepted by omp (sendUserMessage returns synchronously there; awaiting a
     // non-promise resolves at once). A generation replaced while omp was
-    // accepting it may have lost the follow-up with the old session, so report
+    // accepting it may have lost the wake with the old session, so report
     // it undelivered and let the replacement replay the still-pending record.
     return generationIsLive(owner);
   }
 
-  // omp consumed main follow-ups: an idle main at before_agent_start, a
+  // omp consumed a main wake: an idle main at before_agent_start, a
   // streaming main at the user message_start that joins the running run. omp
-  // can merge several queued follow-ups into one prompt or one text part
-  // (joined by a blank line), so every pending wake whose full content the
-  // text carries is consumed, once per occurrence. Longest content first keeps
-  // a wake from claiming text that belongs to a longer one; each matched
-  // occurrence is cut out so identical wakes need as many occurrences.
+  // can merge several queued wakes into one prompt or one text part (joined by
+  // a blank line), so every pending wake whose full content the text carries is
+  // consumed, once per occurrence. Longest content first keeps a wake from
+  // claiming text that belongs to a longer one; each matched occurrence is cut
+  // out so identical wakes need as many occurrences.
   function consumeWake(owner: SessionGeneration, text: string): void {
     let remaining = text;
     const byLength = [...owner.unconsumedWakes].sort((a, b) => b[1].content.length - a[1].content.length);
@@ -858,7 +864,7 @@ export default function (pi: ExtensionAPI) {
           }
           const awaitingConsumption = owner.unconsumedWakes.has(pending.token);
           if (awaitingConsumption && !generationIsLive(owner)) {
-            // omp accepted the follow-up, then the session was replaced before
+            // omp accepted the wake, then the session was replaced before
             // this continuation ran: the shutdown persisted the still-pending
             // record, so a replacement waiting on this claim must replay it.
             settleClaim("failed");
