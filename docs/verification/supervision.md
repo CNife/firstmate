@@ -55,6 +55,12 @@ Both tracked `.omp/extensions/*.ts` files loaded by auto-discovery alone (no `-e
 omp's `session_start` payload carries no reason field, so the adapter derives the source: the first start of the process is `startup` (or `resume` from a `--continue`/`--resume` launch line) and a later in-process start is `clear`; `tests/fm-omp-harness.test.sh` pins that mapping over a fake omp API.
 A file named both by `-e` and by auto-discovery loads twice (two factory calls, doubled `session_stop` continuations), which is why a secondmate launch never names its auto-discovered primary extensions with `-e` and the per-task busy extension lives in `state/`.
 
+### omp steer wake delivery, 2026-11-25
+
+`FM_OMP_LIVE_E2E=1 tests/fm-omp-primary-live-e2e.test.sh` was run on 2026-11-25 against omp 19.1.1 on Linux x64 and passed, so the installed omp delivered an actionable close to an idle primary as one steered turn: the wake text reached main and its turn completed.
+The default model was unavailable on that host, so the run selected the installed provider's `magpie/group/deepseek-v4.1-flash-1017-router`; the guard counts the direct, virtual-file-bridge, bash tool-command, and eval-sandbox shapes those installed models use to invoke an extension tool.
+`tests/fm-omp-harness.test.sh` pins the steer delivery itself over a fake omp API.
+
 ### Run-tier source vocabulary and context-reset injection
 
 The run tier depends on three facts only the vendor can supply: the session-open source it reports, whether hook stdout reaches model context on a context-RESET open rather than only a cold one, and whether a worker the hook detaches survives the hook returning.
