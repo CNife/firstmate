@@ -57,6 +57,15 @@ case "$cmd" in
 esac
 SH
   chmod +x "$fb/hc"
+  cat > "$fb/herdr-app" <<'SH'
+#!/usr/bin/env bash
+set -u
+D="${FAKE_HC_DIR:?}"
+{ for a in "$@"; do printf '\x1f%s' "$a"; done; printf '\n'; } >> "$D/applog"
+if [ -f "$D/app.fail" ]; then printf '{"ok":false}\n'; exit 1; fi
+printf '{"ok":true}\n'
+SH
+  chmod +x "$fb/herdr-app"
   printf '%s\n' "$fb"
 }
 
@@ -77,7 +86,9 @@ setup_case() {  # <name> -> sets D, FB, HOMEDIR
 hc_shell() {  # <script>
   FAKE_HC_DIR=$D PATH="${CASE_PATH_PREFIX:+$CASE_PATH_PREFIX:}$FB:$PATH" FM_HC_BIN=${CASE_HC_BIN:-$FB/hc} \
     FM_HOME=$HOMEDIR FM_ROOT_OVERRIDE=$HOMEDIR \
-    HC_SESSION=fmtest bash -c '
+    HC_SESSION=fmtest HC_TERMINAL_ID=${CASE_HC_TERMINAL_ID:-} \
+    FM_HC_TAB_RENAME_SLEEP=${CASE_TAB_SLEEP:-0} FM_HC_TAB_RENAME_TRIES=${CASE_TAB_TRIES:-5} \
+    bash -c '
       . "'"$FM_TEST_ROOT"'/bin/fm-backend.sh"
       fm_backend_source hc || { echo "source failed" >&2; exit 90; }
       HOMETAG=$(fm_backend_hometag)
@@ -230,6 +241,57 @@ test_create_task_refuses_an_unresolved_git_bash() {
     assert_equals "" "$(cat "$D/log")" "an unresolved Git Bash ($mode) must not reach hc"
   done
   pass "hc: create_task refuses when Git Bash cannot be resolved on Windows"
+}
+test_create_task_prefers_firstmates_own_space() {
+  local out tag
+  setup_case space
+  printf '{"address":"t9"}\n' > "$D/run.json"
+  printf '{"labels":{"herdr.space":"spfirstmate"}}\n' > "$D/t75.json"
+  out=$(CASE_HC_TERMINAL_ID=t75 hc_shell 'fm_backend_hc_create_task fmtest fm-a1 /proj')
+  assert_equals "$out" t9 "create_task still prints the new address"
+  tag=$(hometag_of)
+  assert_contains "$(grep $'\x1frun\x1f' "$D/log")" "herdr.space=spfirstmate" \
+    "a readable own-terminal space must be carried on the new terminal"
+  : > "$D/log"
+  rm -f "$D/t75.json"
+  out=$(CASE_HC_TERMINAL_ID=t75 hc_shell 'fm_backend_hc_create_task fmtest fm-a2 /proj')
+  assert_equals "$out" t9 "an unreadable own terminal must not block the spawn"
+  assert_contains "$(grep $'\x1frun\x1f' "$D/log")" "herdr.space=fm-$tag" \
+    "an unreadable own-terminal record must fall back to fm-<hometag>"
+  pass "hc: create_task joins firstmate's own app space and falls back when it cannot read it"
+}
+
+test_create_task_renames_the_tab_through_herdr_app() {
+  local out tag
+  setup_case rename
+  printf '{"address":"t9"}\n' > "$D/run.json"
+  printf '{"labels":{"herdr.space":"spfirstmate"}}\n' > "$D/t75.json"
+  tag=$(hometag_of)
+  out=$(CASE_HC_TERMINAL_ID=t75 hc_shell 'fm_backend_hc_create_task fmtest fm-hc-crewmate-space-projection /proj' 2>&1)
+  assert_equals "$(printf '%s\n' "$out" | sed -n 1p)" t9 "create_task prints the address first"
+  assert_contains "$(cat "$D/applog")" $'\x1fdo\x1ftab.rename\x1f--id\x1f'"$tag-fm-hc-crewmate-space-projection" \
+    "rename must name the tab id the terminal was labeled with"
+  assert_contains "$(cat "$D/applog")" $'\x1f--name\x1fFM hc-crewmate-space-projection' \
+    "rename must prefix the task name with 'FM '"
+  : > "$D/applog"
+  : > "$D/app.fail"
+  out=$(CASE_TAB_TRIES=2 CASE_HC_TERMINAL_ID=t75 hc_shell 'fm_backend_hc_create_task fmtest fm-a3 /proj' 2>&1)
+  assert_contains "$out" $'\nt9' "a failed rename must never fail the spawn"
+  assert_equals "$(wc -l < "$D/applog" | tr -d ' ')" 2 "rename retries are bounded by the configured tries"
+  assert_contains "$out" "notice: could not rename" "a failed rename prints exactly one notice"
+  assert_equals "$(printf '%s\n' "$out" | grep -c 'notice: could not rename')" 1 "only one notice is printed"
+  pass "hc: create_task renames the projected tab to 'FM <task>' with bounded retries"
+}
+
+test_rename_tab_reports_a_missing_herdr_app() {
+  local out
+  setup_case noapp
+  mkdir -p "$D/empty"
+  out=$(hc_shell 'PATH='"$D"'/empty fm_backend_hc_rename_tab fm-a1 tabid; echo "rc=$?"' 2>&1)
+  assert_contains "$out" "notice: herdr-app is not on PATH" "a missing herdr-app prints one notice"
+  assert_contains "$out" $'\nrc=0' "a missing herdr-app must not fail the caller"
+  assert_equals "$(printf '%s\n' "$out" | grep -c 'notice:')" 1 "only one notice is printed"
+  pass "hc: rename_tab reports a missing herdr-app once and never fails the caller"
 }
 
 test_control_interrupt_delivers_the_harness_keys() {
@@ -459,6 +521,9 @@ fm_test_run \
   test_create_task_is_independent_labeled_and_refuses_duplicates \
   test_create_task_shell_follows_the_host_platform \
   test_create_task_refuses_an_unresolved_git_bash \
+  test_create_task_prefers_firstmates_own_space \
+  test_create_task_renames_the_tab_through_herdr_app \
+  test_rename_tab_reports_a_missing_herdr_app \
   test_control_interrupt_delivers_the_harness_keys \
   test_foreign_or_unlabeled_terminal_gets_no_input_and_no_close \
   test_invalid_session_never_reaches_hc \
