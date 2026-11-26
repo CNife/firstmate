@@ -146,10 +146,10 @@ An input, capture, or close that carries the task label refuses a terminal whose
 - `--secondmate` spawns are refused.
 - On a native-Windows host, only Git for Windows is measured starting the worker shell in the project directory.
   A standalone MSYS2 or Cygwin bash is unmeasured: their stock login profile changes to the home directory unless `CHERE_INVOKING` is set, and Firstmate does not set it.
-- A worker inherits `HC_SESSION`, `HC_TERMINAL_ID`, `HC_TERMINAL_SOCKET`, and `HC_SCOPE` from its terminal, and the `config/launch-env-allowlist` floor keeps them; whether a real harness then reports native status under Firstmate's launch is not verified.
+- A worker inherits `HC_TERMINAL_ID`, `HC_TERMINAL_SOCKET`, and `HC_SCOPE` from its terminal, plus `HC_SESSION` when the core is not the `default` session; on the `default` core the marker is unset and both the adapter and callers use `${HC_SESSION:-default}`, so nothing breaks. The `config/launch-env-allowlist` floor keeps these variables; whether a real harness then reports native status under Firstmate's launch is not verified.
 - Naming a Herdr.app space needs the app window and is not done.
-  The `herdr.space`/`herdr.tab` label contract above is the app's documented bridge (its window projects labeled terminals as spaces/tabs and keeps unlabeled ones hidden), verified against a real window: [`verification/runtime-backends.md`](verification/runtime-backends.md#hc) records the live exercise.
-- hc has no event stream this adapter consumes; supervision polls like tmux.
+  The `herdr.space`/`herdr.tab` label contract above is the app's documented bridge (its window projects labeled terminals as spaces/tabs and keeps unlabeled ones hidden), verified against a real window: [`verification/runtime-backends.md`](verification/runtime-backends.md#hc) records the live exercise. These labels carry **ids**; the app renders display names from hc's own `where` label (for example `omp-extensions / 1`), so a task's tab is titled with that name rather than its firstmate id.
+- hc's event stream (for example `hc events`) is not consumed by this adapter; supervision polls like tmux.
 
 ## Tests
 
