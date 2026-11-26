@@ -431,6 +431,19 @@ fm_backend_hc_composer_state() {  # <target> [expected-label] -> empty|pending|p
   printf '%s' "$verdict"
 }
 
+# fm_backend_hc_firstmate_question: whether a fresh `hc get` reports a block
+# Firstmate itself published as a needs-decision mark. bin/fm-osc7501.sh
+# writes that root record as app=firstmate-<harness> with kind=question, so
+# the mark is positive evidence only: another app, another kind, or an
+# unreadable record is not one.
+fm_backend_hc_firstmate_question() {  # <target>
+  local json
+  json=$(fm_backend_hc_get "$1") || return 1
+  printf '%s' "$json" | jq -e '
+    ((.status.app // "") | startswith("firstmate")) and (.status.kind // "") == "question"' \
+    >/dev/null 2>&1
+}
+
 # fm_backend_hc_send_text_submit: one `hc send --wait`, which pastes, presses
 # Enter, and reports the turn it started. Echoes
 # empty|pending|pending-unproven|unknown|send-failed, a subset of the
@@ -442,11 +455,16 @@ fm_backend_hc_composer_state() {  # <target> [expected-label] -> empty|pending|p
 # entered, so the verdict falls back to the composer screen, and only a
 # proven pending composer gets Enter retries through the shared loop. A
 # blocked terminal refuses with exit 9 before typing - unknown, with a
-# diagnostic and no retries, never forced. The other structured refusals
-# (3 not_found, 11 finished) and any other failure are send-failed.
+# diagnostic and no retries. The one block that is forced is Firstmate's own
+# needs-decision mark (app firstmate-*, kind question): answering that mark
+# is what it asks for, so the send retries once with --force and the same
+# started/wait and composer proof decides. Every other block - another app,
+# or a permission, auth, or error kind, including a real dialog - stays
+# unknown and unforced. The other structured refusals (3 not_found, 11
+# finished) and any other failure are send-failed.
 fm_backend_hc_send_text_submit() {  # <target> <text> <retries> <enter-sleep> <settle> [expected-label]
   local target=$1 text=$2 retries=$3 sleep_s=$4 settle=$5 expected=${6:-}
-  local wait_secs out rc started wait_status verdict
+  local wait_secs out rc started wait_status verdict forced=
   case "$retries" in ''|*[!0-9]*) retries=1 ;; esac
   case "$sleep_s" in ''|*[!0-9.]*) sleep_s=0.4 ;; esac
   case "$settle" in ''|*[!0-9.]*) settle=0 ;; esac
@@ -456,10 +474,20 @@ fm_backend_hc_send_text_submit() {  # <target> <text> <retries> <enter-sleep> <s
   out=$(fm_backend_hc_cli "$FM_BACKEND_HC_SESSION" send --json "$FM_BACKEND_HC_ADDRESS" \
     --wait --timeout "$wait_secs" -- "$text" 2>&1)
   rc=$?
+  if [ "$rc" -eq 9 ] && fm_backend_hc_firstmate_question "$target"; then
+    forced=1
+    out=$(fm_backend_hc_cli "$FM_BACKEND_HC_SESSION" send --json "$FM_BACKEND_HC_ADDRESS" \
+      --force --wait --timeout "$wait_secs" -- "$text" 2>&1)
+    rc=$?
+  fi
   case "$rc" in
     0) ;;
     9)
-      echo "error: hc send refused $target - the terminal is blocked waiting on input (never forced): $out" >&2
+      if [ -n "$forced" ]; then
+        echo "error: hc send refused $target - the terminal is still blocked after a forced answer to Firstmate's question mark: $out" >&2
+      else
+        echo "error: hc send refused $target - the terminal is blocked waiting on input (never forced): $out" >&2
+      fi
       printf 'unknown'
       return 0
       ;;
