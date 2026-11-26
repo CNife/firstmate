@@ -29,9 +29,15 @@
 #
 # Visibility in Herdr.app: the app shows a terminal that carries
 # herdr.space=<id> and herdr.tab=<id> labels, and an unknown id becomes a new
-# space or tab. create_task sets herdr.space=FM_HC_SPACE (default
-# fm-<hometag>) and herdr.tab=<scoped label>, so a home's tasks group in one
-# space with one tab each. Naming the space needs the app window and is not done.
+# space or tab. create_task sets herdr.space to FM_HC_SPACE when pinned, else
+# to firstmate's own $HC_TERMINAL_ID terminal's herdr.space when its core
+# record carries one, else fm-<hometag>; a worker then lands in the app space
+# the captain already sees firstmate in, with one tab each. herdr.tab is the
+# app-side tab id, and create_task renames that tab to "FM <task>" through
+# `herdr-app do tab.rename` with bounded retries when firstmate itself runs in
+# a projected terminal - only that case proves an app is showing this core -
+# because hc re-forces its generated `where` label's second field to a tab
+# index. Naming a space needs the app window and is not done.
 #
 # Measured limits on hc 0.1.13 and 0.1.14 (docs/hc-backend.md "Limits"):
 #   - `hc send` always presses Enter after pasting. There is no paste without
@@ -282,6 +288,47 @@ fm_backend_hc_windows_host() {
   return 1
 }
 
+# fm_backend_hc_own_space: the herdr.space of firstmate's own terminal, read
+# through the same session/socket pins every adapter call uses. Non-empty is
+# the same proof of an app projection that fm_backend_detect_herdr_app_terminal
+# uses: the app projects a terminal only when it carries that label. An unset
+# HC_TERMINAL_ID, an unreadable record, or a malformed value prints nothing
+# and fails, and no caller treats it as an error.
+fm_backend_hc_own_space() {  # <session>
+  local session=$1 json space
+  [ -n "${HC_TERMINAL_ID:-}" ] || return 1
+  json=$(fm_backend_hc_cli "$session" get --json "$HC_TERMINAL_ID" 2>/dev/null) || return 1
+  space=$(printf '%s' "$json" | jq -r '.labels["herdr.space"] // ""' 2>/dev/null) || return 1
+  fm_backend_hc_atom_valid "$space" || return 1
+  printf '%s' "$space"
+}
+
+# fm_backend_hc_rename_tab: name <window-label>'s tab "FM <task>" in the
+# Herdr app. Projection lands a second or two after the terminal starts, so
+# the retries are bounded (FM_HC_TAB_RENAME_TRIES, default 5, and
+# FM_HC_TAB_RENAME_SLEEP seconds, default 0.5). A missing herdr-app or a
+# failed rename prints one notice and never fails the spawn: the tab name is
+# presentation only.
+fm_backend_hc_rename_tab() {  # <window-label> <tab-id>
+  local label=$1 tab=$2 name tries=${FM_HC_TAB_RENAME_TRIES:-5} nap=${FM_HC_TAB_RENAME_SLEEP:-0.5} out ok i=0
+  case "$label" in fm-*) name=${label#fm-} ;; *) name=$label ;; esac
+  name="FM $name"
+  case "$tries" in ''|*[!0-9]*) tries=5 ;; esac
+  if ! command -v herdr-app >/dev/null 2>&1; then
+    printf 'notice: herdr-app is not on PATH; tab %s keeps its default name instead of "%s"\n' "$tab" "$name" >&2
+    return 0
+  fi
+  while [ "$i" -lt "$tries" ]; do
+    i=$((i + 1))
+    sleep "$nap"
+    out=$(herdr-app 'do' tab.rename --id "$tab" --name "$name" 2>/dev/null) || continue
+    ok=$(printf '%s' "$out" | jq -r 'if has("ok") then (.ok|tostring) else "true" end' 2>/dev/null) || ok=
+    [ "$ok" != false ] && return 0
+  done
+  printf 'notice: could not rename tab %s to "%s" through herdr-app; it keeps its default name\n' "$tab" "$name" >&2
+  return 0
+}
+
 # fm_backend_hc_create_task: start a login shell terminal in <cwd> for
 # <window-label>, refusing a live duplicate in this home. Prints the address.
 # --no-parent and --outlive-parent keep the terminal independent of whichever
@@ -291,7 +338,7 @@ fm_backend_hc_windows_host() {
 # login shell; elsewhere hc's default shell runs. FM_HC_KEEP_TASKS=1 passes
 # --keep so a lost terminal program is replaced with a shell at the same address.
 fm_backend_hc_create_task() {  # <session> <window-label> <cwd>
-  local session=$1 label=$2 cwd=$3 home scoped dup out address bash_path
+  local session=$1 label=$2 cwd=$3 home scoped dup out address space own bash_path
   local -a program=() keep=()
   if [ "${FM_HC_KEEP_TASKS:-}" = 1 ]; then
     keep=(--keep)
@@ -312,15 +359,20 @@ fm_backend_hc_create_task() {  # <session> <window-label> <cwd>
     echo "error: hc terminal for $label already exists in session '$session'" >&2
     return 1
   fi
+  own=$(fm_backend_hc_own_space "$session") || own=
+  space=${FM_HC_SPACE:-}
+  if [ -z "$space" ] && [ -n "$own" ]; then space=$own; fi
+  [ -n "$space" ] || space=fm-$home
   out=$(fm_backend_hc_cli "$session" run --bg --json --no-parent --outlive-parent --no-notify \
     ${keep[@]+"${keep[@]}"} \
     --cwd "$cwd" \
     --label "firstmate.task=$label" --label "firstmate.home=$home" \
-    --label "herdr.space=${FM_HC_SPACE:-fm-$home}" --label "herdr.tab=$scoped" \
+    --label "herdr.space=$space" --label "herdr.tab=$scoped" \
     ${program[@]+"${program[@]}"} 2>&1) \
     || { echo "error: hc run failed for $label: $out" >&2; return 1; }
   address=$(printf '%s' "$out" | jq -r '.address // empty' 2>/dev/null)
   fm_backend_hc_address_valid "$address" || { echo "error: hc run did not return a terminal address for $label (got: $out)" >&2; return 1; }
+  [ -z "$own" ] || fm_backend_hc_rename_tab "$label" "$scoped"
   printf '%s\n' "$address"
 }
 
