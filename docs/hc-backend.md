@@ -105,7 +105,7 @@ The terminal carries these labels:
 | --- | --- | --- |
 | `firstmate.task` | `fm-<id>` | Task identity checked before input or close. |
 | `firstmate.home` | `<hometag>` from `bin/fm-backend-hometag-lib.sh` | Keeps two homes with the same task id apart. |
-| `herdr.space` | `FM_HC_SPACE`, else from [`config/hc-spaces`](#herdrapp-spaces) | Groups tasks into Herdr.app spaces. |
+| `herdr.space` | `FM_HC_SPACE`, else [`config/hc-spaces`](#herdrapp-spaces) when set to `project`, else Firstmate's own `$HC_TERMINAL_ID` terminal's `herdr.space`, else `fm-<hometag>` | Groups tasks into Herdr.app spaces, joining the space Firstmate is already shown in unless per-project grouping is configured. |
 | `herdr.tab` | `<hometag>-fm-<id>` | One Herdr.app tab per task. |
 
 ```text
@@ -131,13 +131,14 @@ It is not inherited into secondmate homes.
 
 | File content | Space id |
 | --- | --- |
-| Absent, empty, or `home` | `fm-<hometag>`: one space for every task of the home. |
+| Absent, empty, or `home` | Firstmate's own `$HC_TERMINAL_ID` terminal's `herdr.space` when readable, else `fm-<hometag>`: one space for every task of the home, normally the space Firstmate is already shown in. |
 | `project` | `fm-<hometag>-<project>-<hash>`: one space per project. `<project>` is the project directory's name with characters outside `A-Za-z0-9._-` replaced by `-`, and `<hash>` is 8 hex digits hashing the exact directory name the same way the home tag hashes its path, so `My Proj` and `My-Proj` get different spaces. |
 
 `#` comments, blank lines, and surrounding whitespace are ignored.
 Any other value, or more than one value line, refuses the spawn before a terminal starts.
 The home tag stays in a per-project id, so two homes on one core never share a space even when both run workers for the same project.
 `FM_HC_SPACE` in the spawn environment pins one space id for every task and wins over the file.
+An explicit `project` value wins over Firstmate's own terminal space; with the file absent, empty, or set to `home`, a readable own-terminal space wins over `fm-<hometag>`.
 The setting applies to new spawns only; a running task stays in the space it started in.
 Grouping is presentation only: recovery, reconciliation, teardown, and steering do not read `herdr.space` back.
 [Runtime auto-detection](#runtime-auto-detection) checks whether the label is non-empty, independently of the grouping choice.
@@ -173,8 +174,9 @@ Firstmate never names a space, and the app calls an unnamed space after its firs
 - On a native-Windows host, only Git for Windows is measured starting the worker shell in the project directory.
   A standalone MSYS2 or Cygwin bash is unmeasured: their stock login profile changes to the home directory unless `CHERE_INVOKING` is set, and Firstmate does not set it.
 - A worker inherits `HC_TERMINAL_ID`, `HC_TERMINAL_SOCKET`, and `HC_SCOPE` from its terminal, plus `HC_SESSION` when the core is not the `default` session; on the `default` core the marker is unset and both the adapter and callers use `${HC_SESSION:-default}`, so nothing breaks. The `config/launch-env-allowlist` floor keeps these variables; whether a real harness then reports native status under Firstmate's launch is not verified.
-- Naming a Herdr.app space needs the running app and is not done; see [Herdr.app spaces](#herdrapp-spaces) for the name the app chooses.
-  The `herdr.space`/`herdr.tab` label contract above is the app's documented bridge (its window projects labeled terminals as spaces/tabs and keeps unlabeled ones hidden), verified against a real window: [`verification/runtime-backends.md`](verification/runtime-backends.md#hc) records the live exercise. These labels carry **ids**; the app renders display names from hc's own `where` label (for example `omp-extensions / 1`), so a task's tab is titled with that name rather than its firstmate id.
+- Naming a Herdr.app space needs the running app and is not done; see [Herdr.app spaces](#herdrapp-spaces) for the name the app chooses; a worker instead joins the space Firstmate's own terminal is already shown in unless `config/hc-spaces` selects `project`.
+  The `herdr.space`/`herdr.tab` label contract above is the app's documented bridge (its window projects labeled terminals as spaces/tabs and keeps unlabeled ones hidden), verified against a real window: [`verification/runtime-backends.md`](verification/runtime-backends.md#hc) records the live exercise. These labels carry **ids**; the app renders display names from hc's own `where` label (for example `omp-extensions / 1`), whose second field hc re-forces to a tab index, so a task's tab is titled with that name rather than its firstmate id.
+- A tab's displayed name therefore cannot come from the label, so the adapter renames the task's tab to `FM <task>` through `herdr-app do tab.rename --id <herdr.tab> --name "FM <task>"` with bounded retries once the new terminal appears; it does so only when Firstmate's own terminal is projected into the app, and a missing `herdr-app` or a failed rename prints one notice and never fails the spawn.
 - hc's event stream (for example `hc events`) is not consumed by this adapter; supervision polls like tmux.
 
 ## Tests

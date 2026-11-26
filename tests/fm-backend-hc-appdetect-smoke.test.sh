@@ -104,6 +104,19 @@ git -C "$PROJ" remote add origin "file://$PROJ.origin.git"
 HOMETAG=$(bash -c '. "'"$ROOT"'/bin/fm-backend.sh"; fm_backend_source hc >/dev/null 2>&1; fm_backend_hometag')
 [ -n "$HOMETAG" ] || fail "could not resolve the test home's hometag"
 
+# A stub herdr-app keeps tab naming off any real Herdr app the host may have:
+# the whole point of this smoke is that hc itself is real while the app is not.
+FAKEBIN=$TMP_ROOT/fakebin APPGLOG=$TMP_ROOT/applog
+mkdir -p "$FAKEBIN"
+cat > "$FAKEBIN/herdr-app" <<'SH'
+#!/usr/bin/env bash
+set -u
+{ for a in "$@"; do printf '\x1f%s' "$a"; done; printf '\n'; } >> "${APPGLOG:?}"
+printf '{"ok":true}\n'
+SH
+chmod +x "$FAKEBIN/herdr-app"
+export APPGLOG PATH="$FAKEBIN:$PATH"
+
 write_brief() {
   mkdir -p "$DATA/$1"
   cat > "$DATA/$1/brief.md" <<EOF
@@ -141,19 +154,21 @@ teardown_one() {  # <id>
   WT=
 }
 
-assert_task_labels() {  # <id> <terminal-addr>
+assert_task_labels() {  # <id> <terminal-addr> <expected-space>
   local labels
   labels=$("$ROOT/bin/fm-hc-lab.sh" run "$HC_TEST_SES" get "$2" --json \
     | jq -r '.labels["herdr.space"], .labels["herdr.tab"], .labels["firstmate.task"], .labels["firstmate.home"]' 2>/dev/null) \
     || fail "hc get on the spawned task terminal failed for $1"
-  [ "$(printf '%s\n' "$labels" | sed -n 1p)" = "fm-$HOMETAG" ] \
-    || fail "$1's herdr.space must be fm-$HOMETAG, got: $labels"
+  [ "$(printf '%s\n' "$labels" | sed -n 1p)" = "$3" ] \
+    || fail "$1's herdr.space must be $3, got: $labels"
   [ "$(printf '%s\n' "$labels" | sed -n 2p)" = "$HOMETAG-fm-$1" ] \
     || fail "$1's herdr.tab must be $HOMETAG-fm-$1, got: $labels"
   [ "$(printf '%s\n' "$labels" | sed -n 3p)" = "fm-$1" ] \
     || fail "$1's firstmate.task must be fm-$1, got: $labels"
   [ "$(printf '%s\n' "$labels" | sed -n 4p)" = "$HOMETAG" ] \
     || fail "$1's firstmate.home must be $HOMETAG, got: $labels"
+  grep -q $'\x1fdo\x1ftab.rename\x1f--id\x1f'"$HOMETAG-fm-$1"$'\x1f--name\x1fFM '"$1" "$APPGLOG" \
+    || fail "$1's tab must be renamed to 'FM $1' through herdr-app"
 }
 
 # --- Case A: app-terminal ---------------------------------------------------
@@ -179,9 +194,9 @@ grep -q '^backend_detect=app-terminal$' "$META" \
 grep -q "^hc_session=$HC_TEST_SES\$" "$META" || fail "meta must record hc_session"$'\n'"$(cat "$META")"
 WORKER_TERM=$(grep '^hc_terminal=' "$META" | cut -d= -f2-)
 [ -n "$WORKER_TERM" ] || fail "meta must record hc_terminal"
-assert_task_labels "$ID" "$WORKER_TERM"
+assert_task_labels "$ID" "$WORKER_TERM" fm-app
 teardown_one "$ID"
-pass "app-terminal: spawn env claiming a herdr.space-labeled terminal auto-selects hc, notices, records backend_detect=app-terminal, and labels the worker"
+pass "app-terminal: spawn env claiming a herdr.space-labeled terminal auto-selects hc, notices, records backend_detect=app-terminal, joins that space, and names the tab"
 
 # --- Case B: a live app window never selects hc for a marker-less process --
 # The dropped app-window signal: a live herdr-app.sock under the resolved
