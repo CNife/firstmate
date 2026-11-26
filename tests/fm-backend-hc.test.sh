@@ -30,6 +30,12 @@ D="${FAKE_HC_DIR:?}"
 cmd=${1:-}
 last=""
 for a in "$@"; do last=$a; done
+force=0 seen=0
+for a in "$@"; do
+  [ "$seen" = 1 ] && continue
+  if [ "$a" = "--" ]; then seen=1; continue; fi
+  [ "$a" = "--force" ] && force=1
+done
 case "$cmd" in
   --version) printf 'hc %s\n' "${FAKE_HC_VERSION:-0.1.14}" ;;
   server) printf '{"live":0}\n' ;;
@@ -47,6 +53,10 @@ case "$cmd" in
   rm) [ -e "$D/rm-sticks" ] || rm -f "$D/$last.json"; printf '{}\n' ;;
   read) printf 'screen of %s\n' "$last" ;;
   send)
+    if [ "$force" = 1 ] && [ -f "$D/send.force-ok" ]; then
+      cat "$D/send.json" 2>/dev/null || printf '{"started":true,"wait":{"status":"working"}}\n'
+      exit 0
+    fi
     if [ -f "$D/send.exit" ]; then
       printf '{"error":{"kind":"%s"}}\n' "$(cat "$D/send.kind" 2>/dev/null || echo blocked)" >&2
       exit "$(cat "$D/send.exit")"
@@ -102,6 +112,16 @@ write_terminal() {
     {address: $a, state: $s, labels: {"firstmate.task": $t, "firstmate.home": $h},
      cwd: "/start", foreground: (if $n == "" then null else {name: $n, argv: [$v], cwd: "/live", pid: 1} end)}' \
     > "$1/$2.json"
+}
+
+# terminal_status <dir> <address> <app> <kind>: attach an OSC 7501 status
+# record, as a program or Firstmate's own bridge would report it.
+terminal_status() {
+  jq --arg app "$3" --arg kind "$4" '
+    .status = ({state: "blocked"}
+      + (if $app == "" then {} else {app: $app} end)
+      + (if $kind == "" then {} else {kind: $kind} end))' "$1/$2.json" > "$1/$2.json.tmp" \
+    && mv "$1/$2.json.tmp" "$1/$2.json"
 }
 
 hometag_of() {
@@ -490,6 +510,61 @@ test_send_text_submit_confirms_through_send_wait() {
   pass "hc: send_text_submit proves the turn through send --wait and never forces a blocked terminal"
 }
 
+# A worker parked on its own needs-decision mark reports blocked kind=question
+# with app=firstmate-<harness> (bin/fm-osc7501.sh), and hc refuses to type into
+# a blocked terminal. Answering that mark is what it asks for, so the submit
+# forces exactly one retry; every other block stays refused as before.
+test_send_forces_only_firstmates_own_question_mark() {
+  local tag out
+  setup_case force
+  tag=$(hometag_of)
+  write_terminal "$D" t1 live fm-a1 "$tag" zsh /bin/zsh
+  printf '9\n' > "$D/send.exit"
+  printf 'blocked\n' > "$D/send.kind"
+  terminal_status "$D" t1 firstmate-omp question
+  : > "$D/send.force-ok"
+  out=$(hc_shell 'fm_backend_hc_send_text_submit fmtest:t1 "answer: red" 3 0.4 0 fm-a1')
+  assert_equals "$out" empty "a firstmate question mark takes one forced answer, then proves the send"
+  assert_equals "$(grep -c $'\x1fsend\x1f' "$D/log")" 2 "the marked answer retries exactly once"
+  assert_contains "$(cat "$D/log")" $'send\x1f--json\x1ft1\x1f--force\x1f--wait' \
+    "the retry must force the answer"
+  assert_contains "$(cat "$D/log")" $'\x1f--\x1fanswer: red' "the retry must carry the same text"
+
+  setup_case force-foreign
+  tag=$(hometag_of)
+  write_terminal "$D" t1 live fm-a1 "$tag" zsh /bin/zsh
+  printf '9\n' > "$D/send.exit"
+  printf 'blocked\n' > "$D/send.kind"
+  terminal_status "$D" t1 omp question
+  : > "$D/send.force-ok"
+  out=$(hc_shell 'fm_backend_hc_send_text_submit fmtest:t1 "answer: red" 3 0.4 0 fm-a1' 2>&1)
+  assert_contains "$out" unknown "another app's question stays unknown"
+  assert_contains "$out" blocked "the refusal must name the blocked cause"
+  assert_equals "$(grep -c $'\x1fsend\x1f' "$D/log")" 1 "another app's question is never forced"
+
+  setup_case force-permission
+  tag=$(hometag_of)
+  write_terminal "$D" t1 live fm-a1 "$tag" zsh /bin/zsh
+  printf '9\n' > "$D/send.exit"
+  printf 'blocked\n' > "$D/send.kind"
+  terminal_status "$D" t1 firstmate-omp permission
+  : > "$D/send.force-ok"
+  out=$(hc_shell 'fm_backend_hc_send_text_submit fmtest:t1 "answer: red" 3 0.4 0 fm-a1' 2>&1)
+  assert_contains "$out" unknown "a firstmate permission block stays unknown"
+  assert_equals "$(grep -c $'\x1fsend\x1f' "$D/log")" 1 "only kind=question is forced"
+
+  setup_case force-unmarked
+  tag=$(hometag_of)
+  write_terminal "$D" t1 live fm-a1 "$tag" zsh /bin/zsh
+  printf '9\n' > "$D/send.exit"
+  printf 'blocked\n' > "$D/send.kind"
+  : > "$D/send.force-ok"
+  out=$(hc_shell 'fm_backend_hc_send_text_submit fmtest:t1 "answer: red" 3 0.4 0 fm-a1' 2>&1)
+  assert_contains "$out" unknown "a terminal with no status record stays unknown"
+  assert_equals "$(grep -c $'\x1fsend\x1f' "$D/log")" 1 "no status record is never forced"
+  pass "hc: only Firstmate's own needs-decision mark is forced, and only once"
+}
+
 test_send_delimiters_and_binary_socket_pins() {
   local tag out
   setup_case pins
@@ -551,4 +626,5 @@ fm_test_run \
   test_endpoint_validation_binds_hc_meta \
   test_container_ensure_gates_binary_version_and_generation \
   test_send_text_submit_confirms_through_send_wait \
+  test_send_forces_only_firstmates_own_question_mark \
   test_send_delimiters_and_binary_socket_pins
