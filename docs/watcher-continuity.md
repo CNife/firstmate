@@ -145,7 +145,7 @@ After an actionable Pi, omp, or OpenCode child close, the adapter:
 
 1. Waits for the predecessor process to close.
 2. Starts and verifies one singleton successor.
-3. Confirms the handling handoff before scheduling the wake: Pi and omp confirm against the restoration's own recovery token, while OpenCode confirms against the current successor.
+3. Confirms the handling handoff before scheduling the follow-up: Pi and omp confirm against the restoration's own recovery token, while OpenCode confirms against the current successor.
 4. Delivers the original wake.
 
 A complete Pi reason line can be observed while the predecessor is still finishing durable cleanup.
