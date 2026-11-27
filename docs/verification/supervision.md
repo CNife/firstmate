@@ -55,11 +55,13 @@ Both tracked `.omp/extensions/*.ts` files loaded by auto-discovery alone (no `-e
 omp's `session_start` payload carries no reason field, so the adapter derives the source: the first start of the process is `startup` (or `resume` from a `--continue`/`--resume` launch line) and a later in-process start is `clear`; `tests/fm-omp-harness.test.sh` pins that mapping over a fake omp API.
 A file named both by `-e` and by auto-discovery loads twice (two factory calls, doubled `session_stop` continuations), which is why a secondmate launch never names its auto-discovered primary extensions with `-e` and the per-task busy extension lives in `state/`.
 
-### omp steer wake delivery, 2026-11-25
+### omp follow-up wake delivery, 2026-11-27
 
-`FM_OMP_LIVE_E2E=1 tests/fm-omp-primary-live-e2e.test.sh` was run on 2026-11-25 against omp 19.1.1 on Linux x64 and passed, so the installed omp delivered an actionable close to an idle primary as one steered turn: the wake text reached main and its turn completed.
-The default model was unavailable on that host, so the run selected the installed provider's `magpie/group/deepseek-v4.1-flash-1017-router`; the guard counts the direct, virtual-file-bridge, bash tool-command, and eval-sandbox shapes those installed models use to invoke an extension tool.
-`tests/fm-omp-harness.test.sh` pins the steer delivery itself over a fake omp API.
+`FM_OMP_LIVE_E2E=1 FM_OMP_LIVE_MODEL=magpie/group/deepseek-v4.1-flash-1017-router bin/fm-test-run.sh tests/fm-omp-primary-live-e2e.test.sh` passed on 2026-11-27 against omp 19.2.1 on Linux x64, and an actionable close reached an idle primary as one follow-up turn whose turn completed.
+omp 19.2.1 carries the oh-my-pi fix for [`#20465`](https://github.com/can1357/oh-my-pi/issues/20465) (commit `f7f867f4b2`), so an idle follow-up starts a turn behind an injected `custom` or `compactionSummary` tail instead of waiting in the composer.
+A mock-provider lab against the same installed omp confirmed the two boundaries that remain: a follow-up queued while main is streaming joins the running run and is delivered at that run's yield boundary, and a deliberate user interrupt holds it until an explicit prompt resumes the session.
+`tests/fm-omp-harness.test.sh` pins the follow-up delivery itself over a fake omp API.
+The default model is unavailable on this host, so the run selects the installed provider's `magpie/group/deepseek-v4.1-flash-1017-router`, and the tool-call counter recognizes that family's bash tool-command and eval-sandbox invocation shapes.
 
 ### Run-tier source vocabulary and context-reset injection
 
