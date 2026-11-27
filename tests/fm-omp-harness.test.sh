@@ -29,7 +29,7 @@
 #   6. The turn-end guard extension compels one continuation on exit 2 and
 #      stands down when the payload already carries stop_hook_active.
 #   7. The watch extension arms through fm_watch_arm_omp and delivers an
-#      actionable close as one steered wake.
+#      actionable close as one follow-up wake.
 set -u
 
 # shellcheck source=tests/fixtures.sh
@@ -755,9 +755,9 @@ if (marker[1] !== String(process.pid)) throw new Error("loaded marker must recor
 const again = await tool.execute();
 if (!/^watcher: unchanged - omp extension already owns an arm child/.test(again.content[0].text)) throw new Error(`redundant arm was not an ownership no-op: ${again.content[0].text}`);
 await new Promise((r) => setTimeout(r, 2500));
-if (sent.length !== 1) throw new Error(`expected one steered wake, saw ${sent.length}: ${JSON.stringify(sent)}`);
+if (sent.length !== 1) throw new Error(`expected one follow-up wake, saw ${sent.length}: ${JSON.stringify(sent)}`);
 if (!sent[0].m.startsWith("⁣FIRSTMATE_OP: v1 watcher: FIRSTMATE WATCHER WAKE: signal: omp-e2e done")) throw new Error(`unexpected wake text: ${sent[0].m}`);
-if (sent[0].o?.deliverAs !== "steer") throw new Error("wake must be delivered as a steer");
+if (sent[0].o?.deliverAs !== "followUp") throw new Error("wake must be delivered as a follow-up");
 // The wake is consumed when omp starts the next run with that exact prompt.
 await handlers.get("before_agent_start")({ type: "before_agent_start", prompt: sent[0].m }, {});
 await handlers.get("session_shutdown")({}, {});
@@ -768,7 +768,7 @@ EOF
   status=$?
   expect_code 0 "$status" "omp watch extension contract: $out"
   [ -z "$out" ] || fail "omp watch extension test printed output: $out"
-  pass ".omp watch extension: fm_watch_arm_omp arms once, repeats as a no-op, and delivers an actionable close as one steer"
+  pass ".omp watch extension: fm_watch_arm_omp arms once, repeats as a no-op, and delivers an actionable close as one follow-up"
 }
 
 # A replay can accumulate the same wake many times: an undrained notification
@@ -1151,7 +1151,7 @@ if (!/predecessor=[0-9]+$/.test(hosts[1])) throw new Error(`the successor host d
 if (!rows.includes(`confirmed generation=gen-2 watcher=${hosts[1].replace(/^host=([0-9]+).*/, "$1")}`)) {
   throw new Error(`the handling handoff was not confirmed against the successor host's cycle: ${rows.join(" | ")}`);
 }
-if (sent.length !== 1) throw new Error(`expected one steered wake, saw ${sent.length}: ${JSON.stringify(sent)}`);
+if (sent.length !== 1) throw new Error(`expected one follow-up wake, saw ${sent.length}: ${JSON.stringify(sent)}`);
 for (const needle of [
   "signal: omp-host done",
   "supervision-host: the away session could not take this wake: fixture; this wake is yours",
