@@ -1,0 +1,24 @@
+╰───  3ms/5m ────────────────────────────────────────────────────────────────╯│
+                                                                               │
+ We are in a lab test of firstmate's replay-guard: the actionable "session     │
+ replacement" file has 7 pending entries with token-free replay messages       │
+ "check: replay-cap 4..10". Our wake is "check: replay-cap 3". This is a       │
+ replay storm test.                                                            │
+                                                                               │
+ T                                                                             ┃
+ After yield · 7
+   1. ⁣FIRSTMATE_OP: v1 watcher: FIRSTMATE WATCHER WAKE: check: replay-cap 4 ↵ …
+   2. ⁣FIRSTMATE_OP: v1 watcher: FIRSTMATE WATCHER WAKE: check: replay-cap 5 ↵ …
+   3. ⁣FIRSTMATE_OP: v1 watcher: FIRSTMATE WATCHER WAKE: check: replay-cap 6 ↵ …
+   4. ⁣FIRSTMATE_OP: v1 watcher: FIRSTMATE WATCHER WAKE: check: replay-cap 7 ↵ …
+   5. ⁣FIRSTMATE_OP: v1 watcher: FIRSTMATE WATCHER WAKE: check: replay-cap 8 ↵ …
+   6. ⁣FIRSTMATE_OP: v1 watcher: FIRSTMATE WATCHER WAKE: check: replay-cap 9 ↵ …
+   7. ⁣FIRSTMATE_OP: v1 watcher: FIRSTMATE WATCHER WAKE: check: replay-cap 10 ↵…
+   └ Alt+↑ to edit
+
+  󱊷 Working…                                                         62.7 tok/s
+
+───────────────────────────────────── 󰑙 REPLAY: Handle replay-cap watcher wake ─
+❯
+────────────────────────────────────────────────────────────────────────────────
+  …PDXYGH5148NS ·  detached · 󰪣 DeepSeek-V4.1-Flash-1017 Router ·  2.9%/1M 󰁨

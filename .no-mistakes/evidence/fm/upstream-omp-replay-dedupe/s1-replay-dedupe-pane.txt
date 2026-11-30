@@ -1,0 +1,24 @@
+│ export default function () {                                                ││
+│   writeFileSync("$LAB/omp.pid", String(process.pid));                       ││
+│   spawnSync("bash", ["$LAB/probe.sh"], { stdio: "ignore" });                ││
+│ }                                                                           ││
+╰───  3ms/5m ────────────────────────────────────────────────────────────────╯│
+                                                                               │
+ This test file is about the token-free identity probe; not directly the       │
+ replay-storm. But the presence of driver-evidence.jsonl with an extension     │
+ named "aa-gate-driver.ts" suggests another live test harness — maybe from the │
+ no-mistakes review pipeline? Let me search for aa-gate in the repo.           │
+                                                                               │
+╭─────────────────────────────────────────────────────────────────────────────╮│
+│ $ …                                                                         ││
+╰─────────────────────────────────────────────────────────────────────────────╯┃
+ After yield · 1
+   1. ⁣FIRSTMATE_OP: v1 watcher: FIRSTMATE WATCHER WAKE: check: replay-storm di…
+   └ Alt+↑ to edit
+
+  󱊷 Working…                                                         80.5 tok/s
+
+───────────────────────────────────────── 󰵙 WAKE: Handle duplicate wake replay ─
+❯
+────────────────────────────────────────────────────────────────────────────────
+  …PDXYGH5148NS ·  detached · 󰪣 DeepSeek-V4.1-Flash-1017 Router ·  3.6%/1M 󰁨

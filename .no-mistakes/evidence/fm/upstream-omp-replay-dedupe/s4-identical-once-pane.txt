@@ -1,0 +1,24 @@
+│   ls -la                                                                    ││
+│     && print("---")                                                         ││
+│     && find . -maxdepth 2 -type f ⇡ first 80                                ││
+├─── Output ──────────────────────────────────────────────────────────────────┤│
+│ … (35 earlier lines, showing 10 of 45) ⟨Ctrl+O: Expand⟩                     ││
+│ ./state/.heartbeat-streak                                                   ││
+│ ./state/.wake-queue                                                         ││
+│ ./state/home-summary.json                                                   ││
+│ ./state/.last-check                                                         ││
+│ ./state/.inactive-outcome-reconcile                                         ││
+│ ./state/.secondmate-liveness-tick                                           ││
+│ ./state/.last-heartbeat                                                     ││
+│ ./state/.omp-turnend-extension-loaded                                       ││
+│ ./state/.omp-watch-extension-loaded                                         ││
+│ ./.fm-lab-home                                                              ││
+╰───  3ms/5m ────────────────────────────────────────────────────────────────╯┃
+                                                                               ┃
+ This is a test                                                                ┃
+  󱊷 Working…                                                         42.9 tok/s
+
+────────────────────────────── 󰂞 WAKE: Handle omp-merge-identical watcher wake ─
+❯
+────────────────────────────────────────────────────────────────────────────────
+  …PDXYGH5148NS ·  detached · 󰪣 DeepSeek-V4.1-Flash-1017 Router ·  2.8%/1M 󰁨
