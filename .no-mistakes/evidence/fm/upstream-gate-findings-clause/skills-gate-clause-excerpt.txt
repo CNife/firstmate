@@ -1,0 +1,12 @@
+### .agents/skills/ask-user-authority/SKILL.md (added paragraph, lines 36-41)
+
+A no-mistakes ask-user gate response must list every finding the gate shows in `--findings` (the ids to fix) or `--ignore` (the ids to leave unchanged).
+A response that leaves any other finding unlisted is refused and the gate stays parked.
+A finding an earlier round of the same step already decided may be omitted, and that omission keeps the earlier decision.
+A finding an earlier round chose to fix cannot be named in `--ignore`, because reverting an applied fix is refused.
+The response echoes one `recorded:` disposition per finding (`fixed`, `ignored`, `kept`), and the decision maker reads them back and confirms each matches the decision relayed to the worker.
+
+### .agents/skills/validation-supervision/SKILL.md (updated decision paragraph, lines 25-27)
+Send the same worker one exact decision naming the decision key, step, action, the ids to fix and the ids to decline as two separate lists, instructions where needed, and the exact response command, passing `--resolve-key` so the worker's open decision record closes at answer time.
+The decision accounts for every id the gate shows, omitting only a finding an earlier round of the same step already decided; the worker submits the fix ids to `--findings` and the decline ids to `--ignore`, and a gate response that leaves any other finding unlisted is refused and stays parked.
+Require the matching `resolved` event, forbid `--yes`, and require the worker to process every synchronous return until completion or a genuinely new escalation.
