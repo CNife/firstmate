@@ -1,0 +1,44 @@
+
+                                                      ████████████
+                                                         ██  ██       ▄▀▀▄ █▀▄▀▄ █▀▀▄
+                                                         ██  ██       ▀▄▄▀ █ █ █ █▄▄▀
+                                                         ▒▒  ██                  █
+                                                             ██       v19.3.0
+
+                                    Tip: Find out which model you emotionally abuse the most with `omp
+                                                                  stats`
+
+ Skills injection
+ injected (18): ask-consultants, code-review, codebase-design, domain-modeling, grilling, health, lavish, local-github, nmem-guide,
+ obelisk, omarchy, opencli-usage, pr, prototype, research, tdd, treehouse, writing-for-agents
+ forbidden (8): check, herdr, hunt, no-mistakes, skill-diet, think, ui, write
+ non-injectable (19): ask-matt, chief-of-staff, delete-comments, grill-me, grill-with-docs, handoff, implement, implement-spec,
+ improve-codebase-architecture, models-dev-query, new-workspace, plain-speak, provider-models-guide, retro, setup-matt-pocock-skills,
+ to-spec, to-tickets, wayfinder, yadm
+
+ Connected to MCP servers: magpie, fff.
+
+
+ Reply with exactly the single word OLIVE and nothing else. Do not run any tool.
+
+
+ The user asks: reply with exactly the single word OLIVE and nothing else. No tool. So just "OLIVE". But the system prompt says start
+ reply with emoji when chatting? That would violate "exactly the single word OLIVE". The direct instruction wins. Reply exactly OLIVE.
+
+ OLIVE
+
+
+ Reply with exactly the single word PAPAYA and nothing else. Do not run any tool.
+
+
+ PAPAYA
+
+
+
+
+
+
+
+
+❯ Reply with exactly the single word MANGO and nothing else. Do not run any tool.
+  fm-lab.4zLX8K/ctl2 · 󰪣 DeepSeek-V4.1-Flash-1017 Router ·  1.3%/1M 󰁨                                            Reply with exactly OLIVE

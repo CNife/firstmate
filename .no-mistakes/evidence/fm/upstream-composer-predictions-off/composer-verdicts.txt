@@ -1,0 +1,9 @@
+# fm_backend_composer_state tmux (the fleet doorbell pre-check primitive, bin/fm-backend.sh -> bin/fm-tmux-lib.sh -> bin/fm-composer-lib.sh)
+# run against two LIVE lab omp panes:
+#   ctl2  (%7): predictions-ON overlay -> composer holds omp's prediction ghost text
+#   primary (%0): the real .omp/fm-worker-overlay.yml (predictions OFF) -> composer empty
+fm_backend_composer_state tmux %7   # ctl2, ghost text present
+pending
+fm_backend_composer_state tmux %0   # worker overlay, no ghost
+empty
+style-less capture (herdr fallback caps) verdict on ghost composer: unknown

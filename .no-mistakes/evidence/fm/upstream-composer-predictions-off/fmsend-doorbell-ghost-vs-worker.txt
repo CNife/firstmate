@@ -1,0 +1,13 @@
+# fm-send doorbell drive against two LIVE lab omp worker panes (explicit inbox plane,
+# env -u NO_MISTAKES_GATE FM_HOME=/tmp/fm-lab.4zLX8K bin/fm-send.sh <task> <text>)
+
+## A) fm-wworker -- worker launched with the tracked .omp/fm-worker-overlay.yml (composer.predictions=false), composer empty
+fm-gate-refuse: gate agent lifecycle permitted only against lab home /tmp/fm-lab.4zLX8K
+WARNING: watcher still down (same stale episode; last beat: never, grace 300s) - full banner already printed this episode.
+(exit=0)
+
+## B) fm-wghost -- worker launched with the predictions-ON overlay, composer holds ONLY omp's prediction ghost text
+fm-gate-refuse: gate agent lifecycle permitted only against lab home /tmp/fm-lab.4zLX8K
+WARNING: watcher still down (same stale episode; last beat: never, grace 300s) - full banner already printed this episode.
+fm-send: doorbell skipped (composer visibly holds pending text); the steer is durably recorded at /tmp/fm-lab.4zLX8K/state/wghost.inbox/002.msg and the watcher will re-ring
+(exit=0)

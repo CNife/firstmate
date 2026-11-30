@@ -1,0 +1,2 @@
+  composer.shape = claude (string)
+  composer.predictions = true (boolean)

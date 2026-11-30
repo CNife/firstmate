@@ -1,0 +1,2 @@
+  composer.shape = borderless (string)
+  composer.predictions = false (boolean)

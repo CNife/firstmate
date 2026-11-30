@@ -1,0 +1,44 @@
+╭─ Settings ───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╮
+│  󰃣 Appearance    󰚩 Model    󰌌 Interaction    󰘸 Context    󰧑 Memory    󰈔 Files    󰆍 Shell    󰠭 Tools    󰐱 Tasks    󰖟 Providers           │
+├──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┤
+│   Input              │   Input                                                                                                         █ │
+│   Approvals          │  Steering Mode                  all                                                                            █ │
+│   Notifications      │   Follow-Up Mode                 all                                                                            █ │
+│   Speech             │   Interrupt Mode                 immediate                                                                      █ │
+│   Collab             │   /btw Steering Inject           false                                                                          █ │
+│   Stream             │   Vim Editing Mode               false                                                                          █ │
+│   Magic Keywords     │   Loop Mode                      prompt                                                                         █ │
+│   Startup & Updates  │   Loop Condition Timeout (ms)    30000                                                                          █ │
+│   Power              │   Recall Cleared Drafts          true                                                                           █ │
+│   Agent              │   Double-Escape Action           rewind                                                                         █ │
+│   Git                │   Bare Exit on Empty Session     true                                                                           █ │
+│   Skills             │   Bare Slash Commands            false                                                                          █ │
+│                      │   Session Tree Filter            default                                                                        █ │
+│                      │   Autocomplete Items             10                                                                             █ │
+│                      │   Word Autocomplete              auto                                                                           █ │
+│                      │   Composer Predictions           true                                                                           █ │
+│                      │   Prediction Alternatives        false                                                                          │ │
+│                      │   Emoji Autocomplete             true                                                                           │ │
+│                      │   Large Paste Menu               100                                                                            │ │
+│                      │   Approvals                                                                                                     │ │
+│                      │   Tool Approval Policies         {}                                                                             │ │
+│                      │   Tool Approval                  yolo                                                                           │ │
+│                      │   Restricted Folders             []                                                                             │ │
+│                      │   Notifications                                                                                                 │ │
+│                      │   Completion Notification        on                                                                             │ │
+│                      │   Error Notification             on                                                                             │ │
+│                      │   Ask Timeout                    0                                                                              │ │
+│                      │   Ask Notification               on                                                                             │ │
+│                      │   Console Notification           on                                                                             │ │
+│                      │   Idle Recap                     false                                                                          │ │
+│                      │   Idle Recap Delay               240                                                                            │ │
+│                      │   Speech                                                                                                        │ │
+│                      │   Speech-to-Text                 false                                                                          │ │
+│                      │   Speech-to-Text Submit Trigger  never                                                                          │ │
+│                                                                                                                                          │
+│   How to process queued messages while agent is working                                                                                  │
+│                                                                                                                                          │
+│                                                                                                                                          │
+├──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┤
+│ 󰌑/󱁐 to change · 󰌒 to jump sections · ←/→ to switch tabs · Type to search · 󱊷 to close                                                    │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯

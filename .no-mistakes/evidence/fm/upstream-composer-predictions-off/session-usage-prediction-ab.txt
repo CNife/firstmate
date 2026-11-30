@@ -1,0 +1,15 @@
+# omp session-file model_usage comparison (sessions under the disposable lab, /tmp/fm-lab.4zLX8K/sessions)
+# oracle: omp's own persisted model_usage records; purpose 'composer-prediction' is the per-turn
+#         prediction request (source: omp 19.3.0 composer-prediction-controller, purpose=const 'composer-prediction')
+
+## control overlay (composer.predictions: true), 2 completed turns:
+"purpose":"composer-prediction","api":"openai-completions","provider":"magpie","model":"group/deepseek-v4.1-flash-1017-router","usage":{"input":913,"output":74
+"purpose":"composer-prediction","api":"openai-completions","provider":"magpie","model":"group/deepseek-v4.1-flash-1017-router","usage":{"input":941,"output":107
+prediction entries: 2  (one per turn, each a billed request)
+
+## worker overlay (.omp/fm-worker-overlay.yml, composer.predictions: false), 1 completed turn:
+prediction entries: 0
+model_usage entries in worker session (main turn + title forks only):
+      4 "purpose":"title"
+      1 "purpose":"title-fork"
+title-fork entries: 1
