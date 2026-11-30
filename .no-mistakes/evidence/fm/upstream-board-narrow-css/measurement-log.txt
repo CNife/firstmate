@@ -1,0 +1,15 @@
+Bearings board narrow-viewport CSS validation (headless Chromium 158, CDP Emulation.setDeviceMetricsOverride)
+fixture: board-template.html with synthetic fm-bearings-board.v1 payload (long repo names, PR URLs, unbreakable 100+ char tokens, charted warnings, dispatch bar)
+
+375px viewport:
+  base (bcdeaba5): MEASURE {"clientWidth":375,"scrollWidth":472,"horizontalOverflow":true,"elementsPastRightEdge":1,"wide":["fm-sign fm-sign--muted>472"]}
+  target (678bddc9): MEASURE {"clientWidth":375,"scrollWidth":375,"horizontalOverflow":false,"elementsPastRightEdge":0}
+  641px target: MEASURE {"clientWidth":641,"scrollWidth":641,"horizontalOverflow":false,"elementsPastRightEdge":0}
+  1000px target: MEASURE {"clientWidth":1000,"scrollWidth":1000,"horizontalOverflow":false,"elementsPastRightEdge":0}
+  1000px base: MEASURE {"clientWidth":1000,"scrollWidth":1000,"horizontalOverflow":false,"elementsPastRightEdge":0}
+
+media-query boundary (computed styles):
+  width=375: {"sign":"normal","badge":"normal","sub":"anywhere"}  (query active)
+  width=641: {"sign":"nowrap","badge":"nowrap","sub":"normal"}  (query inactive)
+
+renderedStats 2/2/2/14 and boardError=false on every run (board fully rendered, not the error card)
