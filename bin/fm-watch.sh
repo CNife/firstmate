@@ -3172,7 +3172,11 @@ EOF
   done
   if [ -n "$due_task" ]; then
     reason="check: open decision overdue: $due_task key=$due_key age=$((now - due_opened))s"
-    fm_wake_append check "open-decision:$due_task:$due_key" "$reason" || return 1
+    # A reminder is a deliberate repeat, not a re-observation: a later episode
+    # can reproduce the exact text an older unacknowledged row already carried
+    # (same task, key, and age), and the shared observation window would mute
+    # that reminder. The reminder's own ledger already owns its bounded repeat.
+    FM_WAKE_APPEND_DEDUPE=0 fm_wake_append check "open-decision:$due_task:$due_key" "$reason" || return 1
     rows=$(printf '%s' "$rows" | awk -F '\t' -v OFS='\t' -v task="$due_task" -v key="$due_key" \
       -v now="$now" -v delay="$due_delay" '{ if (($1 "") == (task "") && ($2 "") == (key "")) { $4=now; $5=delay } print }') || return 1
     if fm_wake_append_published; then
