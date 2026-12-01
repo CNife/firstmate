@@ -1,0 +1,30 @@
+Manual live drive of bin/fm-watch.sh (72307c933484692420e73b1a82b51c6bdd742cde)
+Disposable fixture: fake tmux capture (tests/watch-triage-helpers.sh make_case),
+state under /tmp/fm-manual-drive.e2IwNn - synthetic inputs, real watcher subprocess.
+
+=== Phase A: already-surfaced status + new pane hash within STALE_ESCALATE_SECS=5
+watcher stdout (watch.out):
+---
+---
+wake queue exists: yes
+wake queue bytes: 0
+wake queue content:
+surfaced marker offset: v2	r1:3537007374726f6e673a36303a36373933323a323032362d31322d30312031383a33363a30382e323737353139383639202b3038303000726567756c61722066696c653a38316134002d007265616461626c65007265616461626c65	57@strong:60:67932:2026-12-01 18:36:08.277519869 +0800
+status log size: 57
+triage log:
+[2026-12-01T18:36:08+0800] absorbed stale (captain-relevant status already surfaced): test:fm-termsurf
+
+=== Phase B: surfaced marker aged 20s (past STALE_ESCALATE_SECS=5)
+watcher exited rc=0; watch.out:
+---
+stale: test:fm-termsurf
+---
+
+=== Phase C: new unsurfaced captain-relevant line appended
+watcher exited rc=0; watch.out:
+---
+stale: test:fm-termsurf
+---
+
+=== full triage log across all phases
+[2026-12-01T18:36:08+0800] absorbed stale (captain-relevant status already surfaced): test:fm-termsurf
