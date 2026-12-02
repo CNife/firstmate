@@ -1,0 +1,5 @@
+ok - missing .hb-delivered evidence fails closed: the stale alarm still fires
+ok - an unreadable status log fails closed to an alarm, never silence: signal: /tmp/fm-live-dedupe-manual.8Jr4FU/manual-unreadable/state/unreadable.status
+ok - retire clears the .hb-delivered marker with the rest of the presentation
+signal-delivery state:
+.hb-delivered-signaldelivered

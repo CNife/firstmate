@@ -1,0 +1,4 @@
+ok - real herdr (herdr 0.9.5): events.subscribe capability gate passes (protocol >= 16, events surface present in api schema)
+ok - real herdr (herdr 0.9.5): a driven idle->blocked transition returns the blocked record in 0.058s (pane w1:p2)
+ok - real herdr: the watcher fast-path enqueues a stale wake naming the task window from the live blocked transition
+ok - real herdr: the push-transition delivery recorded .hb-delivered-evwait1 for the stale dedupe window

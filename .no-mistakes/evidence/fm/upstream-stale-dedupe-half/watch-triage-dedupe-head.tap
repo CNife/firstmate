@@ -1,0 +1,6 @@
+1..4
+ok - a terminal stale repeats only when its captain-relevant status was never surfaced
+ok - a dotted-task terminal stale repeats only when its captain-relevant status was never surfaced
+ok - the stale path's own alarm is not absorbed as a duplicate by the surfacing dedupe
+ok - silent heartbeats refresh the surfaced marker without extending the stale dedupe window
+FM_TEST_COMPLETE

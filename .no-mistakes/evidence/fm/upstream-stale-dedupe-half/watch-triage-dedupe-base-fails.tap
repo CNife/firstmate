@@ -1,0 +1,10 @@
+# pre-fix watcher (base 865424bed) against the change's own tests
+== test_terminal_stale_absorbed_after_the_status_was_already_surfaced ==
+1..1
+not ok - watcher exited for an already-surfaced captain-relevant status: stale: test:fm-termsurf
+== test_terminal_stale_absorbed_after_the_status_was_already_surfaced_dotted_task ==
+1..1
+not ok - watcher exited for an already-surfaced dotted-task status: stale: test:fm-a.b
+== test_stale_path_own_alarm_not_absorbed_by_the_surfacing_dedupe ==
+1..1
+not ok - the stale path did not record its own presentation
