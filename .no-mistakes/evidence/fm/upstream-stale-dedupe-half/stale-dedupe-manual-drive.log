@@ -1,0 +1,14 @@
+# Manual drive of the real bin/fm-watch.sh (312392fd): a new pane hash over a status log the status-signal path already surfaced is absorbed as a duplicate stale (triage line + no wake row), and the absorbed hash still arms the idle timer
+poll cycle completed, watcher alive
+--- watcher stdout:
+[end]
+--- durable wake queue (.wake-queue):
+[empty - no wake queued]
+--- watcher triage log (.watch-triage.log):
+[2026-12-02T16:59:24+0800] absorbed stale (captain-relevant status already surfaced): test:fm-manual
+--- surfaced-presentation marker (.hb-surfaced-manual):
+v2	r1:3537007374726f6e673a36313a3137353132343a323032362d31322d30322031363a35393a32332e353831373933393239202b3038303000726567756c61722066696c653a38316134002d007265616461626c65007265616461626c65	57@strong:61:175124:2026-12-02 16:59:23.581793929 +0800--- state files:
+    home-summary.json
+    manual.meta
+    manual.status
+    terminal-outcomes

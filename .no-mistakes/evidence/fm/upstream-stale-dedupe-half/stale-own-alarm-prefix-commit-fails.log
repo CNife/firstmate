@@ -1,0 +1,4 @@
+# Own-alarm exclusion test against the pre-target-commit watcher (967035b1, dedupe without the .stale-surfaced own-record guard): fails
+1..1
+not ok - the stale path did not record its own presentation
+rc=1

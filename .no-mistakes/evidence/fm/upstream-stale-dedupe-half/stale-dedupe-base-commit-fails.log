@@ -1,0 +1,4 @@
+# Same dedupe tests against the BASE watcher (865424be, no stale_status_already_surfaced): both fail - regression reproduced
+1..2
+not ok - watcher exited for an already-surfaced captain-relevant status: stale: test:fm-termsurf
+rc=1
