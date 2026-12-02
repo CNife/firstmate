@@ -1,0 +1,13 @@
+bin/fm-push-transition-lib.sh handle_push_transition (real lib, lab home state):
+  rec=$(fm_transition_record "wG" "labpush" "" "blocked" claude)
+  handle_push_transition herdr labpush "$rec"
+  -> .wake-queue row: "stale  labpush:wG  stale: labpush:wG (herdr: agent blocked - waiting
+     on human, escalated immediately, not via wedge timer)"
+  -> .hb-surfaced-wG committed (v2 r1:...) AND .hb-delivered-wG written with fresh epoch
+  => the push-transition delivery path now records a real delivery for the dedupe window.
+
+bin/fm-classify-lib.sh status_retire_presentation_task (real lib, lab home state):
+  seeded .hb-surfaced-retiree, .hb-delivered-retiree, .subsuper-seen-status-retiree
+  (+ .hb-signal-seen-retiree) for task retiree; rc of retire = 0;
+  after: no hb-/subsuper markers remain, retiree.status removed
+  => task retirement now also retires the .hb-delivered marker and is not blocked by it.

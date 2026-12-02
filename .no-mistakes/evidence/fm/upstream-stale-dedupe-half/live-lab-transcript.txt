@@ -1,0 +1,39 @@
+Live lab scenario - bin/fm-watch.sh stale dedupe driven against a real tmux server
+Isolation: marked lab home /tmp/fm-lab.uf4fEm (bin/fm-lab-home.sh create), private tmux
+socket dir /tmp/fml.UO7FmC, synthetic window fmtest:fm-labpane, real bin/fm-crew-state.sh
+(verdict: state: unknown - source: none, so the pane is NOT provably working).
+
+Fixture state/state: labpane.status =
+  working: setup
+  needs-decision [key=pick]: alpha or beta?
+  done: lab release ready for the captain   (appended for round A)
+FM_STALE_ESCALATE_SECS=300; watcher run with FM_POLL=1 from the gate worktree
+under FM_HOME=<lab> (marked lab home permits lifecycle without a bypass).
+
+Round A - real per-wake status-signal path (wake-enqueueing delivery):
+  stdout: signal: /tmp/fm-lab.uf4fEm/state/labpane.status
+  .wake-queue rows 1-2 (signal); state now holds BOTH .hb-surfaced-labpane (v2
+  r1:... 97@strong:... 97@strong:...-ident) AND the new .hb-delivered-labpane (epoch 1796213774).
+  => the changed mark_delivered wiring on the signal-surface path is live.
+
+Round B - duplicate terminal stale absorbed by the new dedupe (real tmux pane, 2+ polls
+of the same hash, crew not provably working, log covered + fresh delivery):
+  stdout: (empty), .wake-queue unchanged, watcher ALIVE after 6s / >=3 poll cycles
+  .watch-triage.log: "absorbed stale (captain-relevant status already surfaced): fmtest:fm-labpane"
+
+Round C - reminder re-arms when the delivery ages past the window
+(.hb-delivered-labpane backdated 10 minutes; pane content changed to a new hash):
+  stdout: stale: fmtest:fm-labpane
+  .wake-queue row: stale  fmtest:fm-labpane  "stale: fmtest:fm-labpane"; watcher exited 0
+
+Round D - the stale path's own alarm is not absorbed as a duplicate
+(.stale-surfaced-<key> still matches a re-committed surfaced marker; new pane hash):
+  stdout: stale: fmtest:fm-labpane (alarmed again, NOT absorbed)
+
+Round E - silent heartbeats (FM_HEARTBEAT=1, benign heartbeat bookkeeping, no wake):
+  .hb-surfaced-labpane mtime 1796214004 -> 1796214073 (refreshed by silent heartbeats)
+  .hb-delivered-labpane mtime UNCHANGED (1796213990) - silent bookkeeping never ages the window
+  triage log: repeated "absorbed heartbeat (no captain-relevant change)", no wake queued
+
+Round F - reminder NOT postponed by the fresh surfaced marker (delivery aged, new hash):
+  stdout: stale: fmtest:fm-labpane; .wake-queue row kind=stale; watcher exited 0
