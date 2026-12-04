@@ -44,6 +44,11 @@
 # records precede them. cleaned_up then deletes the task's offset, because teardown
 # retires that status log right after. dispatched deletes any leftover offset
 # so a reused task id starts at byte 0 of its fresh log.
+# pr_ready and merged also project the task's status-declared gates: the
+# captured prefix of state/<task>.status is folded into the record's `gate`
+# member, so what a task waited on and for how long is readable without the
+# log. Their `pr`/`pr_url` pair carries the same URL under both documented
+# names. docs/fleet-ledger.md owns those fields and their semantics.
 # Every write holds state/.fleet-ledger.lock.
 #
 # Environment: FM_HOME, FM_STATE_OVERRIDE, and FM_CONFIG_OVERRIDE resolve the
@@ -163,6 +168,77 @@ append_status() { # <task> <status-line>
     --arg state "$verb" --arg key "$key" --arg text "$text"
 }
 
+# Project one task's status-declared gates into the record's `gate` member.
+# Reads only the captured prefix of the task's status log, so status_bytes
+# names exactly the bytes folded here. A gate opens on needs-decision, blocked,
+# paused, or captain-held, and closes on resolved, working, done, or failed; a
+# declaration that names a different gate closes the previous one at the same
+# moment, so gate spans never overlap or double-count.
+gate_projection() { # <task> -> one jq object; caller holds the lock and captured the task
+  local task=$1 offset=0 log data='' line verb key at bytes=0
+  local state='' gkey='' start='' rows=''
+  local resolve=${FM_CLASSIFY_RESOLVE_VERB:-$FM_CLASSIFY_RESOLVE_VERB_DEFAULT}
+  local held=${FM_CLASSIFY_CAPTAIN_HELD_VERB:-$FM_CLASSIFY_CAPTAIN_HELD_VERB_DEFAULT}
+  local paused=${FM_CLASSIFY_PAUSED_VERB:-$FM_CLASSIFY_PAUSED_VERB_DEFAULT}
+  log="$STATE/$task.status"
+  read_offset "$task" offset
+  if [ -f "$log" ] && [ ! -L "$log" ] && [ "$offset" -gt 0 ]; then
+    data=$(head -c "$offset" -- "$log") || return 1
+    bytes=$offset
+  fi
+  while IFS= read -r line || [ -n "$line" ]; do
+    case "$line" in *:*|*\[key=\]*) ;; *) continue ;; esac
+    status_line_verb "$line" verb
+    case "$verb" in
+      "$resolve"|working|done|failed)
+        if [ -n "$state" ]; then
+          at=$(status_line_at_epoch "$line" 2>/dev/null) || at=''
+          rows+="C"$'\t'"$state"$'\t'"$gkey"$'\t'"$start"$'\t'"$at"$'\n'
+          state='' gkey='' start=''
+        fi
+        continue
+        ;;
+      needs-decision|blocked|"$paused"|"$held") ;;
+      *) continue ;;
+    esac
+    key=$(_fm_decision_key "$line" '' 2>/dev/null) || key=''
+    if [ "$state" = "$verb" ] && [ "$gkey" = "$key" ]; then
+      if [ -z "$start" ]; then
+        at=$(status_line_at_epoch "$line" 2>/dev/null) || at=''
+        start=$at
+      fi
+      continue
+    fi
+    at=$(status_line_at_epoch "$line" 2>/dev/null) || at=''
+    if [ -n "$state" ]; then
+      rows+="C"$'\t'"$state"$'\t'"$gkey"$'\t'"$start"$'\t'"$at"$'\n'
+    fi
+    state=$verb gkey=$key start=$at
+  done <<< "$data"
+  [ -z "$state" ] || rows+="O"$'\t'"$state"$'\t'"$gkey"$'\t'"$start"$'\n'
+  # shellcheck disable=SC2016 # $names below are jq variables, not shell ones.
+  printf '%s' "$rows" | jq -R -n --argjson bytes "$bytes" '
+    def s: if . == "" then null else . end;
+    def n: s | if . == null then null else tonumber end;
+    def span($start; $end):
+      if $start != null and $end != null and $end >= $start then $end - $start else null end;
+    reduce inputs as $row (
+      {status_bytes: $bytes, state: null, key: null, since: null, seconds: null, waits: []};
+      ($row | split("\t")) as $f
+      | ($f[1] | s) as $state
+      | ($f[2] | s) as $key
+      | ($f[3] | n) as $start
+      | if $f[0] == "C" then
+          ($f[4] | n) as $end
+          | .waits += [{state: $state, key: $key, start: $start, end: $end, seconds: span($start; $end)}]
+        elif $f[0] == "O" then
+          .state = $state | .key = $key | .since = $start
+        else . end
+    )
+    | .seconds = (if .since == null then null else ((now | floor) - .since) as $age | if $age < 0 then 0 else $age end end)
+  '
+}
+
 capture_task() { # <task>; caller holds the lock
   local task=$1 log offset data complete tail line saved
   log="$STATE/$task.status"
@@ -214,14 +290,22 @@ case "$cmd" in
     ;;
   pr_ready)
     capture_task "$2" || rc=1
-    append task.pr_ready "$2" '{pr: $pr}' --arg pr "$3" || rc=1
+    if gate=$(gate_projection "$2") && [ -n "$gate" ]; then
+      append task.pr_ready "$2" '{pr: $pr, pr_url: $pr, gate: $gate}' \
+        --arg pr "$3" --argjson gate "$gate" || rc=1
+    else
+      rc=1
+    fi
     ;;
   merged)
     capture_task "$2" || rc=1
-    if [ "$3" = pr ]; then
-      append task.merged "$2" '{via: "pr", pr: $pr}' --arg pr "$4" || rc=1
+    if ! gate=$(gate_projection "$2") || [ -z "$gate" ]; then
+      rc=1
+    elif [ "$3" = pr ]; then
+      append task.merged "$2" '{via: "pr", pr: $pr, pr_url: $pr, gate: $gate}' \
+        --arg pr "$4" --argjson gate "$gate" || rc=1
     else
-      append task.merged "$2" '{via: "local"}' || rc=1
+      append task.merged "$2" '{via: "local", gate: $gate}' --argjson gate "$gate" || rc=1
     fi
     ;;
   cleaned_up)

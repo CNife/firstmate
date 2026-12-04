@@ -24,6 +24,7 @@ Every record carries these members:
 | `task`  | The firstmate task id the record is about                 |
 
 Readers must ignore members and events they do not recognize, so later versions can add them without breaking existing readers.
+Records written before the gate fields existed carry no `gate` or `pr_url`; a reader must treat an absent member as unknown evidence, never as a zero-length wait or an absent PR.
 
 ## Events
 
@@ -31,18 +32,46 @@ Readers must ignore members and events they do not recognize, so later versions 
 | ------------------ | ---------------------------------------------- | ------------ |
 | `task.dispatched`  | `kind`, `project`, `harness`, `model`          | A new worker or second mate is launched. A relaunch of an existing task is not recorded. |
 | `task.status`      | `state`, `key`, `text`                         | A complete, nonblank line in the task's status log is captured. |
-| `task.pr_ready`    | `pr`                                           | Firstmate records the task's PR as ready for review. |
-| `task.merged`      | `via` (`"pr"` or `"local"`), plus `pr` when `via` is `"pr"` | The task's PR merge is recorded, or its local-only branch landed. |
+| `task.pr_ready`    | `pr`, `pr_url`, `gate`                         | Firstmate records the task's PR as ready for review. |
+| `task.merged`      | `via` (`"pr"` or `"local"`), `gate`, plus `pr` and `pr_url` when `via` is `"pr"` | The task's PR merge is recorded, or its local-only branch landed. |
 | `task.cleaned_up`  | none                                           | The task's worker and local copy were removed. |
 
 `task.dispatched` members: `kind` is `ship`, `scout`, or `secondmate`; `project` is the project directory name, or `null` for a remote second mate; `harness` names the agent tool; `model` is the requested model, or `null` for the tool's default.
 
-`task.pr_ready` members: `pr` is the PR's full URL.
+`task.pr_ready` members: `pr` is the PR's full URL, and `pr_url` repeats it under the newer name, so either name yields the same URL.
 It is written each time firstmate records a PR for the task, so registering a replacement PR, or the same PR again, writes another record; recording the PR again as part of merging it writes none.
+
+`task.merged` members: `via` is `"pr"` for a recorded PR merge and `"local"` for a local-only branch landing; a PR merge also carries `pr` and `pr_url` with the PR's full URL, and a local-only landing carries neither.
 
 `task.status` members: `state` is the status line's leading word, such as `working`, `needs-decision`, `blocked`, `paused`, `done`, `failed`, or `resolved`, or `null` when the line has none.
 `key` is the line's `[key=...]` decision key, or `null`.
 `text` is the status line after its first colon, verbatim, capped at 2000 characters; if the line has no colon, it is the whole line.
+
+`gate` members: see [Gate fields](#gate-fields).
+It is written on `task.pr_ready` and both `task.merged` variants.
+
+## Gate fields
+
+`gate` is a projection of the task's status log as it stood when the record was written, so a reader can see what the work waited on and for how long without reading that log.
+It projects the same declaration vocabulary the rest of firstmate classifies, and it holds no prose from the log.
+
+| Member           | Meaning |
+| ---------------- | ------- |
+| `status_bytes`   | How many bytes of the task's status log the projection covers, counted from the start of the file. |
+| `state`          | The verb of the gate still open when the record was written, or `null` when none was. |
+| `key`            | That gate's decision key, or `null` when its line names none. |
+| `since`          | The `[at=]` epoch of the line that opened that gate, or `null` when it carries no well-formed stamp. |
+| `seconds`        | How long that gate had been open at write time, or `null` when `since` is unknown. |
+| `waits`          | Completed gates in the order they opened, each with `state`, `key`, `start`, `end`, and `seconds`. |
+
+A gate opens on a status line whose verb is `needs-decision`, `blocked`, `paused`, or `captain-held`, and closes on `resolved`, `working`, `done`, or `failed`.
+A declaration that names a different gate closes the open one at the same moment and opens the next, so recorded waits never overlap and their `seconds` never double-count a moment.
+Repeating the same gate keeps its original start.
+A wait's `start` and `end` are the `[at=]` epochs of its opening and closing lines, and a missing or malformed stamp on either end of the line leaves that value `null`, which also leaves `seconds` `null`.
+The times are the lines' own emission stamps, never the ledger's write time.
+
+The verb and key vocabulary belongs to the status-line grammar shared with firstmate's other status readers, so a task that declares its waits in the documented form needs nothing extra here.
+`task.status` records drop the emission stamp and keep only the note text, so `gate` is where per-step times stay readable.
 
 Example:
 
@@ -50,8 +79,8 @@ Example:
 {"v":1,"ts":1790132857,"event":"task.dispatched","task":"fix-login","kind":"ship","project":"webapp","harness":"claude","model":null}
 {"v":1,"ts":1790132870,"event":"task.status","task":"fix-login","state":"working","key":null,"text":" bug reproduced"}
 {"v":1,"ts":1790133400,"event":"task.status","task":"fix-login","state":"done","key":null,"text":" PR https://github.com/acme/webapp/pull/7 checks green"}
-{"v":1,"ts":1790133410,"event":"task.pr_ready","task":"fix-login","pr":"https://github.com/acme/webapp/pull/7"}
-{"v":1,"ts":1790133900,"event":"task.merged","task":"fix-login","via":"pr","pr":"https://github.com/acme/webapp/pull/7"}
+{"v":1,"ts":1790133410,"event":"task.pr_ready","task":"fix-login","pr":"https://github.com/acme/webapp/pull/7","pr_url":"https://github.com/acme/webapp/pull/7","gate":{"status_bytes":742,"state":"paused","key":null,"since":1790133300,"seconds":110,"waits":[{"state":"needs-decision","key":"gate-1","start":1790132000,"end":1790132086,"seconds":86}]}}
+{"v":1,"ts":1790133900,"event":"task.merged","task":"fix-login","via":"pr","pr":"https://github.com/acme/webapp/pull/7","pr_url":"https://github.com/acme/webapp/pull/7","gate":{"status_bytes":913,"state":null,"key":null,"since":null,"seconds":null,"waits":[{"state":"needs-decision","key":"gate-1","start":1790132000,"end":1790132086,"seconds":86},{"state":"paused","key":null,"start":1790133300,"end":1790133600,"seconds":300}]}}
 {"v":1,"ts":1790133960,"event":"task.cleaned_up","task":"fix-login"}
 ```
 
