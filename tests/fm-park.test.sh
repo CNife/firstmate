@@ -412,6 +412,41 @@ test_gitlab_gate_clean_and_unclean_conditions() {
   pass "gitlab gate: clean MR parks, and draft, conflict, rebase, CI running/failed/absent, changes requested, other merge blockers, unresolved threads, a pipeline on an older commit, and a review bot that has not finished each refuse, across every page of discussions; a failed page is unreadable for gate and tick"
 }
 
+test_gitlab_gate_normalizes_offset_timestamps() {
+  local w fake_now target ts
+  w=$(make_world gl-ts "$GL_URL")
+  # Freeze the gate's clock so the quiet window reports an exact, stable
+  # number of seconds; only the fake date for +%s is replaced.
+  fake_now=$(date -u -d '2026-06-01T00:00:00Z' +%s)
+  printf '%s\n' "$fake_now" > "$w/fake-now"
+  cat > "$w/fakebin/date" <<SH
+#!/usr/bin/env bash
+if [ "\$1" = +%s ] && [ "\$#" -eq 1 ]; then cat "$w/fake-now"; exit 0; fi
+exec /bin/date "\$@"
+SH
+  chmod +x "$w/fakebin/date"
+  # Every timestamp below names the same instant: 100s before the frozen
+  # now. With a 200s window the gate must report exactly 100s left, which
+  # fails when an offset parses to null (the reported bug) or is ignored.
+  target=$(( fake_now - 100 ))
+  for ts in \
+    "$(date -u -d "@$target" +%Y-%m-%dT%H:%M:%SZ)" \
+    "$(date -u -d "@$target" +%Y-%m-%dT%H:%M:%S+00:00)" \
+    "$(TZ='UTC-8' date -d "@$target" +%Y-%m-%dT%H:%M:%S%:z)" \
+    "$(TZ='UTC+5:30' date -d "@$target" +%Y-%m-%dT%H:%M:%S%:z)" \
+    "$(date -u -d "@$target" +%Y-%m-%dT%H:%M:%S.120Z)" \
+    "$(TZ='UTC-8' date -d "@$target" +%Y-%m-%dT%H:%M:%S.120%:z)"; do
+    gl_fixture "$w" created="$ts" finished="$ts"
+    FM_TEST_QUIET=200 expect_unclean "$w" "offset $ts" "quiet window 100s left"
+    FM_TEST_QUIET=0 expect_clean "$w" "offset $ts elapsed"
+  done
+  # A pipeline whose timestamps are null keeps the old behavior: the anchor
+  # is null, so CI is absent and the gate refuses without a quiet window.
+  gl_fixture "$w" pstatus=none
+  expect_unclean "$w" "null timestamps" "CI is none"
+  pass "gitlab gate normalizes +08:00, -05:30, +00:00, Z and fractional-second timestamps to one UTC instant, keeps null null, and settles the quiet window"
+}
+
 test_park_stops_agent_records_lane_and_leases_slot() {
   local w head out mode rc=0
   w=$(make_world park-ok "$GH_URL")
@@ -1334,6 +1369,7 @@ fm_test_run \
   test_github_gate_refuses_until_every_required_check_reports \
   test_github_gate_waits_for_review_bots_or_quiet_window \
   test_gitlab_gate_clean_and_unclean_conditions \
+  test_gitlab_gate_normalizes_offset_timestamps \
   test_park_stops_agent_records_lane_and_leases_slot \
   test_park_refuses_unsupported_backend_before_side_effects \
   test_park_refuses_when_head_moves_after_the_verdict \
