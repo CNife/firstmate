@@ -479,7 +479,7 @@ snapshot() {  # <pr-url> [--required]
   esac
 }
 
-JQ_TIME='def ts: if . == null then null else (try (sub("\\.[0-9]+"; "") | sub("\\+00:00$"; "Z") | fromdateiso8601) catch null) end;'
+JQ_TIME='def ts: if . == null then null else (try (sub("\\.[0-9]+"; "") | if test("[+-][0-9]{2}:[0-9]{2}$") then capture("^(?<base>.*)(?<sign>[+-])(?<hh>[0-9]{2}):(?<mm>[0-9]{2})$") as $c | ($c.base + "Z" | fromdateiso8601) - (if $c.sign == "+" then 1 else -1 end) * (($c.hh | tonumber) * 3600 + ($c.mm | tonumber) * 60) else fromdateiso8601 end) catch null) end;'
 
 GATE_PROGRAM="$JQ_TIME"'
   def isbot: .bot or (.author | test("\\[bot\\]$")) or (.author | test("^(group|project)_[0-9]+_bot_"))
