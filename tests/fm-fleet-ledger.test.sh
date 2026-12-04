@@ -81,8 +81,8 @@ run_lifecycle() {
     || fail "spawn failed: $out"
   {
     printf 'working [at=1790000000]: setup done\n'
-    printf 'needs-decision [key=pick-one]: choose "a"\\b or c\n'
-    printf 'resolved: [key=pick-one]  chose a\n'
+    printf 'needs-decision [key=pick-one] [at=1790000010]: choose "a"\\b or c\n'
+    printf 'resolved [at=1790000100]: [key=pick-one]  chose a\n'
     printf 'partial line without its newline'
   } >> "$HOME_DIR/state/$TASK.status"
   out=$(in_home env FM_POLL=1 FM_SIGNAL_GRACE=1 FM_CHECK_INTERVAL=999999 \
@@ -111,18 +111,24 @@ test_flag_on_records_the_task_lifecycle() {
   jq -e -s 'all(.[]; .v == 1 and (.ts | type) == "number" and (.task | type) == "string")' \
     "$HOME_DIR/state/fleet-ledger.jsonl" >/dev/null \
     || fail "every record must carry v, ts, event, and task: $(cat "$HOME_DIR/state/fleet-ledger.jsonl")"
-  rows=$(ledger_rows '[.event, .task] + (del(.v, .ts, .event, .task) | to_entries | map(.value))')
+  rows=$(ledger_rows '[.event, .task, .state, .key, .text, .via]')
   assert_equals "$(cat <<EOF
-["task.dispatched","$TASK","ship","sample","claude",null]
-["task.status","$TASK","working",null," setup done"]
-["task.status","$TASK","needs-decision","pick-one"," choose \"a\"\\\\b or c"]
-["task.status","$TASK","resolved","pick-one"," [key=pick-one]  chose a"]
-["task.status","$TASK",null,null,"partial line without its newline finished"]
-["task.status","$TASK","done",null," ready in branch"]
-["task.merged","$TASK","local"]
-["task.cleaned_up","$TASK"]
+["task.dispatched","$TASK",null,null,null,null]
+["task.status","$TASK","working",null," setup done",null]
+["task.status","$TASK","needs-decision","pick-one"," choose \"a\"\\\\b or c",null]
+["task.status","$TASK","resolved","pick-one"," [key=pick-one]  chose a",null]
+["task.status","$TASK",null,null,"partial line without its newline finished",null]
+["task.status","$TASK","done",null," ready in branch",null]
+["task.merged","$TASK",null,null,null,"local"]
+["task.cleaned_up","$TASK",null,null,null,null]
 EOF
 )" "$rows" "ledger rows"
+  assert_equals '[null,null,null,null,1,"needs-decision","pick-one",1790000010,1790000100,90]' \
+    "$(ledger_rows 'select(.event == "task.merged") | [.gate.state, .gate.key, .gate.since, .gate.seconds, (.gate.waits | length), .gate.waits[0].state, .gate.waits[0].key, .gate.waits[0].start, .gate.waits[0].end, .gate.waits[0].seconds]')" \
+    "merged gate"
+  jq -e -s 'map(select(.event == "task.merged"))[0].gate.status_bytes > 0' \
+    "$HOME_DIR/state/fleet-ledger.jsonl" >/dev/null \
+    || fail "the merged gate records no status pointer: $(cat "$HOME_DIR/state/fleet-ledger.jsonl")"
   assert_not_contains "$LEDGER_AFTER_POLL" "partial line" "the poll recorded a line before its newline arrived"
   assert_contains "$LEDGER_AFTER_POLL" '"state":"needs-decision"' "the watcher poll did not record the status lines"
   assert_absent "$HOME_DIR/state/.$TASK.fleet-ledger-offset" "cleanup left the task's ledger offset behind"
@@ -142,12 +148,15 @@ test_flag_on_records_a_pr_merge_once() {
     FM_CONFIG_OVERRIDE="$HOME_DIR/config" fm_merge_outcome_report "$HOME_DIR" "$HOME_DIR/state" "$TASK" "$pr_url" poll \
       || fail "the repeated merge outcome failed"
   ) || exit 1
-  rows=$(ledger_rows '[.event, .state, .via, .pr]')
+  rows=$(ledger_rows '[.event, .state, .via, .pr, .pr_url]')
   assert_equals "$(cat <<EOF
-["task.status","done",null,null]
-["task.merged",null,"pr","$pr_url"]
+["task.status","done",null,null,null]
+["task.merged",null,"pr","$pr_url","$pr_url"]
 EOF
 )" "$rows" "PR merge rows"
+  assert_equals '[null,null,null,null,0]' \
+    "$(ledger_rows 'select(.event == "task.merged") | [.gate.state, .gate.key, .gate.since, .gate.seconds, (.gate.waits | length)]')" \
+    "a merge with no status-declared gate"
   pass "flag on: a PR merge is recorded once, after the task's pending status lines"
 }
 
@@ -159,18 +168,55 @@ test_flag_on_records_a_pr_registration() {
   chmod +x "$FAKEBIN/gh"
   out=$(in_home "$ROOT/bin/fm-spawn.sh" "$TASK" "$PROJ_DIR" --mode direct-PR --yolo off 2>&1) \
     || fail "spawn failed: $out"
-  printf 'done: PR %s\n' "$pr_url" >> "$HOME_DIR/state/$TASK.status"
+  {
+    printf 'needs-decision [key=pick-one] [at=1790000010]: choose one\n'
+    printf 'paused [wait=job] [at=1790000020]: review running\n'
+    printf 'working [at=1790000090]: resumed\n'
+    printf 'done [at=1790000100]: PR %s\n' "$pr_url"
+  } >> "$HOME_DIR/state/$TASK.status"
   out=$(in_home "$ROOT/bin/fm-pr-check.sh" "$TASK" "$pr_url" 2>&1) || fail "PR registration failed: $out"
   out=$(in_home env FM_PR_CHECK_MERGE=1 "$ROOT/bin/fm-pr-check.sh" "$TASK" "$pr_url" 2>&1) \
     || fail "merge-time PR re-record failed: $out"
-  rows=$(ledger_rows '[.event, .state, .pr]')
+  rows=$(ledger_rows '[.event, .state, .pr, .pr_url]')
   assert_equals "$(cat <<EOF
-["task.dispatched",null,null]
-["task.status","done",null]
-["task.pr_ready",null,"$pr_url"]
+["task.dispatched",null,null,null]
+["task.status","needs-decision",null,null]
+["task.status","paused",null,null]
+["task.status","working",null,null]
+["task.status","done",null,null]
+["task.pr_ready",null,"$pr_url","$pr_url"]
 EOF
 )" "$rows" "PR registration rows"
+  assert_equals '[null,null,null,null,2]' \
+    "$(ledger_rows 'select(.event == "task.pr_ready") | [.gate.state, .gate.key, .gate.since, .gate.seconds, (.gate.waits | length)]')" \
+    "the PR-ready gate"
+  assert_equals '[["needs-decision","pick-one",1790000010,1790000020,10],["paused",null,1790000020,1790000090,70]]' \
+    "$(ledger_rows 'select(.event == "task.pr_ready") | .gate.waits | map([.state, .key, .start, .end, .seconds])')" \
+    "the PR-ready gate waits"
   pass "flag on: registering a PR records task.pr_ready with its full URL after the task's pending status lines, and the merge-time re-record adds nothing"
+}
+
+test_gate_projection_tracks_open_and_unstamped_waits() {
+  make_case on-gate on
+  mkdir -p "$HOME_DIR/data"
+  {
+    printf 'blocked: need a token\n'
+    printf 'resolved [at=1790000100]: token supplied\n'
+    printf 'paused [wait=job] [at=1790000200]: pipeline running\n'
+    printf 'needs-decision [key=pick-one] [at=1790000300]: choose one\n'
+  } > "$HOME_DIR/state/$TASK.status"
+  in_home "$ROOT/bin/fm-fleet-ledger.sh" merged "$TASK" local \
+    || fail "the ledger did not record the local merge"
+  assert_equals '[{"state":"blocked","key":null,"start":null,"end":1790000100,"seconds":null},{"state":"paused","key":null,"start":1790000200,"end":1790000300,"seconds":100}]' \
+    "$(ledger_rows 'select(.event == "task.merged") | .gate.waits')" "completed gate waits"
+  assert_equals '["needs-decision","pick-one",1790000300,true]' \
+    "$(ledger_rows 'select(.event == "task.merged") | [.gate.state, .gate.key, .gate.since, (.gate.seconds >= 0)]')" \
+    "the gate still open at the merge"
+  assert_equals "$(wc -c < "$HOME_DIR/state/$TASK.status" | tr -d ' ')" \
+    "$(ledger_rows 'select(.event == "task.merged") | .gate.status_bytes')" "the status pointer"
+  assert_equals 'null' "$(ledger_rows 'select(.event == "task.merged") | .pr_url')" \
+    "a local-only landing carries no PR URL"
+  pass "gate projection: an unstamped wait keeps its known end, a renamed gate closes the previous one, the still-open gate carries its start and age, and status_bytes names the covered prefix"
 }
 
 # Scaffold a real brief for TASK and print its status command, filled the way a
@@ -291,6 +337,7 @@ test_flag_off_writes_nothing() {
 test_flag_on_records_the_task_lifecycle
 test_flag_on_records_a_pr_merge_once
 test_flag_on_records_a_pr_registration
+test_gate_projection_tracks_open_and_unstamped_waits
 test_worker_status_line_is_recorded_when_written
 test_worker_status_line_is_recorded_under_a_state_override
 test_worker_status_line_is_recorded_under_a_relative_config_override
