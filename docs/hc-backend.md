@@ -125,7 +125,11 @@ An input, capture, or close that carries the task label refuses a terminal whose
 - Naming a Herdr.app space needs the app window and is not done; a worker instead joins the space Firstmate's own terminal is already shown in.
   The `herdr.space`/`herdr.tab` label contract above is the app's documented bridge (its window projects labeled terminals as spaces/tabs and keeps unlabeled ones hidden), verified against a real window: [`verification/runtime-backends.md`](verification/runtime-backends.md#hc) records the live exercise.
   These labels carry **ids**; the app renders display names from hc's own `where` label (for example `omp-extensions / 1`), whose second field hc re-forces to a tab index.
-- A tab's displayed name therefore cannot come from the label, so the adapter renames the task's tab to `FM <task>` through `herdr-app do tab.rename --id <herdr.tab> --name "FM <task>"` with bounded retries once the new terminal appears; it does so only when Firstmate's own terminal is projected into the app, and a missing `herdr-app` or a failed rename prints one notice and never fails the spawn.
+- A tab's displayed name therefore cannot come from the label, so the adapter renames the task's tab to `FM <task>` with bounded retries once the new terminal appears.
+  The local `herdr-app do tab.rename --id <herdr.tab> --name "FM <task>"` call is the fast path.
+  When `herdr-app` is absent from this host, cannot reach this core, or fails, the adapter instead writes the tab's `name` in the core's `herdr-app` document over `hc connect`: it reads with `doc.get`, writes the whole document back with `doc.set` and the version it read, and re-reads on a version conflict.
+  That document is what a remote Herdr app projects, so the retry also waits, within the same bound, for that app to adopt the labeled terminal as a tab before writing.
+  It renames only when Firstmate's own terminal is projected into the app, and when no path succeeds it prints one notice and never fails the spawn.
 - hc's event stream (for example `hc events`) is not consumed by this adapter; supervision polls like tmux.
 
 ## Tests
