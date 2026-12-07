@@ -3990,6 +3990,20 @@ Real Herdr.app exercise on 2026-11-02: the official herdr-app 0.1.11 bundle (sha
 
 `bin/fm-supervisor-target-lib.sh` now resolves `$HC_TERMINAL_ID`+`$HC_TERMINAL_SOCKET` to `<session>:<address>`/`hc`; `bin/fm-supervise-daemon.sh` still supports only `tmux herdr rex t3code` and refuses the resolved backend loudly.
 
+### Tab names through the core document
+
+Measured on 2026-12-07 on Linux x86_64 inside a `bin/fm-hc-lab.sh` session (`fm-hclab-verifytab-*`, hc 0.1.20, herdr-app 0.1.20 installed but not running), driving `fm_backend_hc_doc_rpc` with `FM_HC_SOCKET` pinned to that session's socket:
+
+```text
+GET={"id":1,"jsonrpc":"2.0","result":{"value":null,"version":0}}
+SET={"id":1,"jsonrpc":"2.0","result":{"version":1}}
+GET2={"id":1,"jsonrpc":"2.0","result":{"value":{"spaces":[{"id":"sp1","tabs":[{"id":"tab-x","name":""}]}]},"version":1}}
+```
+
+A never-written `herdr-app` document reads `value: null` at version 0, a write returns the next version, and the next read returns that value at that version.
+Teardown swept the lab session, and the fleet-state tripwire confirmed the real core's file metadata unchanged.
+The remote-app adoption and fallback behavior are pinned by `tests/fm-backend-hc.test.sh` against a stub core, not yet against a second host's app.
+
 ### Not verified
 
 - A spawn with a real harness rather than the stand-in.

@@ -40,8 +40,53 @@ case "$cmd" in
   --version) printf 'hc %s\n' "${FAKE_HC_VERSION:-0.1.14}" ;;
   server) printf '{"live":0}\n' ;;
   connect)
-    IFS= read -r _req || true
-    printf '{"jsonrpc":"2.0","id":1,"result":{"generation":%s}}\n' "${FAKE_HC_GENERATION:-1}"
+    while IFS= read -r req; do
+      [ -n "$req" ] || continue
+      id=$(printf '%s' "$req" | jq -r '.id // 1' 2>/dev/null)
+      method=$(printf '%s' "$req" | jq -r '.method // empty' 2>/dev/null)
+      printf '%s\n' "$method" >> "$D/doclog"
+      case "$method" in
+        hello)
+          printf '{"jsonrpc":"2.0","id":%s,"result":{"generation":%s}}\n' "$id" "${FAKE_HC_GENERATION:-1}"
+          ;;
+        doc.get)
+          n=$(cat "$D/doc.gets" 2>/dev/null || echo 0)
+          n=$((n + 1))
+          printf '%s\n' "$n" > "$D/doc.gets"
+          if [ -n "${FAKE_DOC_ADOPT_AFTER:-}" ] && [ "$n" -ge "$FAKE_DOC_ADOPT_AFTER" ] \
+            && [ -f "$D/doc.pending.json" ]; then
+            mv "$D/doc.pending.json" "$D/doc.json"
+            cur=$(cat "$D/doc.version" 2>/dev/null || echo 0)
+            printf '%s\n' "$((cur + 1))" > "$D/doc.version"
+          fi
+          if [ -f "$D/doc.json" ]; then
+            printf '{"jsonrpc":"2.0","id":%s,"result":{"value":%s,"version":%s}}\n' \
+              "$id" "$(cat "$D/doc.json")" "$(cat "$D/doc.version" 2>/dev/null || echo 0)"
+          else
+            printf '{"jsonrpc":"2.0","id":%s,"result":{"value":null,"version":0}}\n' "$id"
+          fi
+          ;;
+        doc.set)
+          if [ -f "$D/doc.set-conflict-once" ]; then
+            rm -f "$D/doc.set-conflict-once"
+            cur=$(cat "$D/doc.version" 2>/dev/null || echo 0)
+            printf '%s\n' "$((cur + 1))" > "$D/doc.version"
+            printf '{"jsonrpc":"2.0","id":%s,"error":{"code":-32000,"message":"conflict","data":{"kind":"conflict"}}}\n' "$id"
+            continue
+          fi
+          ver=$(printf '%s' "$req" | jq -r '.params.version // 0' 2>/dev/null)
+          cur=$(cat "$D/doc.version" 2>/dev/null || echo 0)
+          if [ "$ver" != "$cur" ]; then
+            printf '{"jsonrpc":"2.0","id":%s,"error":{"code":-32000,"message":"conflict","data":{"kind":"conflict"}}}\n' "$id"
+            continue
+          fi
+          printf '%s' "$req" | jq -c '.params.value' > "$D/doc.json"
+          printf '%s\n' "$((cur + 1))" > "$D/doc.version"
+          printf '{"jsonrpc":"2.0","id":%s,"result":{"version":%s}}\n' "$id" "$((cur + 1))"
+          ;;
+        *) printf '{"jsonrpc":"2.0","id":%s,"result":{}}\n' "$id" ;;
+      esac
+    done
     ;;
   ls) cat "$D/ls.json" 2>/dev/null || printf '{"terminals":[]}\n' ;;
   run) cat "$D/run.json" ;;
@@ -94,10 +139,17 @@ setup_case() {  # <name> -> sets D, FB, HOMEDIR
 # and CASE_PATH_PREFIX puts stub tools such as a platform `uname` first on PATH.
 # HOMETAG is exported so the script can build matching labels.
 hc_shell() {  # <script>
-  FAKE_HC_DIR=$D PATH="${CASE_PATH_PREFIX:+$CASE_PATH_PREFIX:}$FB:$PATH" FM_HC_BIN=${CASE_HC_BIN:-$FB/hc} \
+  local path
+  if [ -n "${CASE_HIDE_APP:-}" ]; then
+    path="${CASE_PATH_PREFIX:+$CASE_PATH_PREFIX:}/usr/bin:/bin"
+  else
+    path="${CASE_PATH_PREFIX:+$CASE_PATH_PREFIX:}$FB:$PATH"
+  fi
+  FAKE_HC_DIR=$D PATH="$path" FM_HC_BIN=${CASE_HC_BIN:-$FB/hc} \
     FM_HOME=$HOMEDIR FM_ROOT_OVERRIDE=$HOMEDIR \
     HC_SESSION=fmtest HC_TERMINAL_ID=${CASE_HC_TERMINAL_ID:-} \
     FM_HC_TAB_RENAME_SLEEP=${CASE_TAB_SLEEP:-0} FM_HC_TAB_RENAME_TRIES=${CASE_TAB_TRIES:-5} \
+    FAKE_DOC_ADOPT_AFTER=${CASE_DOC_ADOPT_AFTER:-} \
     bash -c '
       . "'"$FM_TEST_ROOT"'/bin/fm-backend.sh"
       fm_backend_source hc || { echo "source failed" >&2; exit 90; }
@@ -125,6 +177,32 @@ terminal_status() {
 
 hometag_of() {
   FM_HOME=$HOMEDIR FM_ROOT_OVERRIDE=$HOMEDIR bash -c '. "'"$FM_TEST_ROOT"'/bin/fm-backend.sh"; fm_backend_source hc; fm_backend_hometag'
+}
+
+# write_doc <dir> <tab-id> <name>: a core `herdr-app` document holding one
+# space and one tab, at version 1. A remote app's adoption is simulated by
+# doc.pending.json, which the stub moves into doc.json after a configured
+# number of doc.get calls.
+write_doc() {  # <dir> <tab-id> <name>
+  jq -n --arg t "$2" --arg n "$3" \
+    '{spaces: [{id: "sp1", name: "", tabs: [{id: $t, name: $n, root: {id: $t, type: "row", children: []}}]}]}' \
+    > "$1/doc.json"
+  printf '1\n' > "$1/doc.version"
+}
+
+write_doc_without_tab() {  # <dir>
+  printf '%s\n' '{"spaces":[{"id":"sp1","name":"","tabs":[]}]}' > "$1/doc.json"
+  printf '1\n' > "$1/doc.version"
+}
+
+write_pending_tab() {  # <dir> <tab-id> <name>
+  jq -n --arg t "$2" --arg n "$3" \
+    '{spaces: [{id: "sp1", name: "", tabs: [{id: $t, name: $n, root: {id: $t, type: "row", children: []}}]}]}' \
+    > "$1/doc.pending.json"
+}
+
+doc_tab_name() {  # <dir> <tab-id>
+  jq -r --arg t "$2" 'first(.spaces[]?.tabs[]? | select(.id == $t) | .name) // ""' "$1/doc.json" 2>/dev/null
 }
 
 # expect_refused <cmd...>: the command must exit nonzero.
@@ -281,7 +359,7 @@ test_create_task_prefers_firstmates_own_space() {
   pass "hc: create_task joins firstmate's own app space and falls back when it cannot read it"
 }
 
-test_create_task_renames_the_tab_through_herdr_app() {
+test_create_task_renames_the_tab_through_the_local_app() {
   local out tag
   setup_case rename
   printf '{"address":"t9"}\n' > "$D/run.json"
@@ -293,25 +371,69 @@ test_create_task_renames_the_tab_through_herdr_app() {
     "rename must name the tab id the terminal was labeled with"
   assert_contains "$(cat "$D/applog")" $'\x1f--name\x1fFM hc-crewmate-space-projection' \
     "rename must prefix the task name with 'FM '"
-  : > "$D/applog"
+  assert_not_contains "$(cat "$D/doclog" 2>/dev/null)" doc. \
+    "the local fast path must not touch the core document"
+  pass "hc: the local herdr-app fast path names the projected tab without a core document write"
+}
+
+test_create_task_falls_back_to_the_core_document() {
+  local out tag tab
+  setup_case rename-fallback
+  printf '{"address":"t9"}\n' > "$D/run.json"
+  printf '{"labels":{"herdr.space":"spfirstmate"}}\n' > "$D/t75.json"
+  tag=$(hometag_of)
+  tab=$tag-fm-a3
+  write_doc "$D" "$tab" ""
   : > "$D/app.fail"
   out=$(CASE_TAB_TRIES=2 CASE_HC_TERMINAL_ID=t75 hc_shell 'fm_backend_hc_create_task fmtest fm-a3 /proj' 2>&1)
-  assert_contains "$out" $'\nt9' "a failed rename must never fail the spawn"
-  assert_equals "$(wc -l < "$D/applog" | tr -d ' ')" 2 "rename retries are bounded by the configured tries"
-  assert_contains "$out" "notice: could not rename" "a failed rename prints exactly one notice"
-  assert_equals "$(printf '%s\n' "$out" | grep -c 'notice: could not rename')" 1 "only one notice is printed"
-  pass "hc: create_task renames the projected tab to 'FM <task>' with bounded retries"
+  assert_equals "$(printf '%s\n' "$out" | sed -n 1p)" t9 "a failed local rename must never fail the spawn"
+  assert_equals "$(wc -l < "$D/applog" | tr -d ' ')" 2 "local retries are bounded by the configured tries"
+  assert_equals "FM a3" "$(doc_tab_name "$D" "$tab")" \
+    "a failing local app must name the tab through the core document"
+  assert_not_contains "$out" notice: "a successful document write prints no notice"
+  pass "hc: a failed local tab rename falls back to the core document"
 }
 
 test_rename_tab_reports_a_missing_herdr_app() {
   local out
   setup_case noapp
-  mkdir -p "$D/empty"
-  out=$(hc_shell 'PATH='"$D"'/empty fm_backend_hc_rename_tab fm-a1 tabid; echo "rc=$?"' 2>&1)
-  assert_contains "$out" "notice: herdr-app is not on PATH" "a missing herdr-app prints one notice"
-  assert_contains "$out" $'\nrc=0' "a missing herdr-app must not fail the caller"
+  out=$(CASE_HIDE_APP=1 CASE_TAB_TRIES=2 hc_shell 'fm_backend_hc_rename_tab fmtest fm-a1 tabid; echo "rc=$?"' 2>&1)
+  assert_contains "$out" "notice: could not rename tab tabid to \"FM a1\" through herdr-app or its core" \
+    "a tab that never appears prints one notice naming both paths"
+  assert_contains "$out" $'\nrc=0' "a missing app and core tab must not fail the caller"
   assert_equals "$(printf '%s\n' "$out" | grep -c 'notice:')" 1 "only one notice is printed"
-  pass "hc: rename_tab reports a missing herdr-app once and never fails the caller"
+  assert_equals "$(grep -c '^doc.get$' "$D/doclog")" 2 "the adoption wait is bounded by the configured tries"
+  assert_equals "$(grep -c '^doc.set$' "$D/doclog")" 0 "a tab that never appears is never written"
+  pass "hc: rename_tab degrades to one notice when no herdr-app path succeeds"
+}
+
+test_rename_tab_waits_for_remote_adoption() {
+  local out
+  setup_case adopt
+  write_doc_without_tab "$D"
+  write_pending_tab "$D" tabid ""
+  out=$(CASE_HIDE_APP=1 CASE_DOC_ADOPT_AFTER=2 hc_shell 'fm_backend_hc_rename_tab fmtest fm-a1 tabid; echo "rc=$?"' 2>&1)
+  assert_equals "$(printf '%s\n' "$out" | tail -1)" rc=0 "a delayed adoption must not fail the caller"
+  assert_not_contains "$out" notice: "a successful adoption wait prints no notice"
+  assert_equals "FM a1" "$(doc_tab_name "$D" tabid)" "the tab name must land in the core document"
+  assert_equals "$(grep -c '^doc.get$' "$D/doclog")" 2 "the wait must re-read until the tab is adopted"
+  assert_equals "$(grep -c '^doc.set$' "$D/doclog")" 1 "one version-matched write names the adopted tab"
+  assert_equals "$(cat "$D/doc.version")" 3 "the adoption and the write each advance the document version"
+  pass "hc: rename_tab waits for a remote app to adopt the tab, then writes its name"
+}
+
+test_rename_tab_retries_a_conflicting_document_write() {
+  local out
+  setup_case conflict
+  write_doc "$D" tabid ""
+  : > "$D/doc.set-conflict-once"
+  out=$(CASE_HIDE_APP=1 hc_shell 'fm_backend_hc_rename_tab fmtest fm-a1 tabid; echo "rc=$?"' 2>&1)
+  assert_equals "$(printf '%s\n' "$out" | tail -1)" rc=0 "a version conflict must not fail the caller"
+  assert_not_contains "$out" notice: "a retried conflict prints no notice"
+  assert_equals "FM a1" "$(doc_tab_name "$D" tabid)" "the retried write must name the tab"
+  assert_equals "$(grep -c '^doc.set$' "$D/doclog")" 2 "a conflict must re-read and write again"
+  assert_equals "$(cat "$D/doc.version")" 3 "the refused write and the accepted write each advance the version"
+  pass "hc: rename_tab re-reads and retries a conflicted document write"
 }
 
 test_control_interrupt_delivers_the_harness_keys() {
@@ -597,8 +719,11 @@ fm_test_run \
   test_create_task_shell_follows_the_host_platform \
   test_create_task_refuses_an_unresolved_git_bash \
   test_create_task_prefers_firstmates_own_space \
-  test_create_task_renames_the_tab_through_herdr_app \
+  test_create_task_renames_the_tab_through_the_local_app \
+  test_create_task_falls_back_to_the_core_document \
   test_rename_tab_reports_a_missing_herdr_app \
+  test_rename_tab_waits_for_remote_adoption \
+  test_rename_tab_retries_a_conflicting_document_write \
   test_control_interrupt_delivers_the_harness_keys \
   test_foreign_or_unlabeled_terminal_gets_no_input_and_no_close \
   test_invalid_session_never_reaches_hc \

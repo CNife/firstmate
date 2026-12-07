@@ -34,11 +34,15 @@
 # to firstmate's own $HC_TERMINAL_ID terminal's herdr.space when its core
 # record carries one, else fm-<hometag>; a worker then lands in the app space
 # the captain already sees firstmate in, with one tab each. herdr.tab is the
-# app-side tab id, and create_task renames that tab to "FM <task>" through
-# `herdr-app do tab.rename` with bounded retries when firstmate itself runs in
-# a projected terminal - only that case proves an app is showing this core -
-# because hc re-forces its generated `where` label's second field to a tab
-# index. Naming a space needs the app window and is not done.
+# app-side tab id, and create_task renames that tab to "FM <task>" with bounded
+# retries when firstmate itself runs in a projected terminal - only that case
+# proves an app is showing this core - because hc re-forces its generated
+# `where` label's second field to a tab index. The local `herdr-app do
+# tab.rename` call is the fast path; when the app is absent from this host,
+# refuses the connection, or fails, the rename is written into the core's
+# `herdr-app` document over `hc connect` instead, because a remote app adopts
+# the labeled terminal into that document and renders its tab name from it.
+# Naming a space needs the app window and is not done.
 #
 # Measured limits on hc 0.1.13 and 0.1.14 (docs/hc-backend.md "Limits"):
 #   - `hc send` always presses Enter after pasting. There is no paste without
@@ -302,29 +306,78 @@ fm_backend_hc_own_space() {  # <session>
   printf '%s' "$space"
 }
 
+# fm_backend_hc_doc_rpc: one JSON-RPC over `hc connect` for <session>, printing
+# the response line. The request travels on stdin, so a large document never
+# becomes a command argument.
+fm_backend_hc_doc_rpc() {  # <session> <request>
+  printf '%s\n' "$2" \
+    | fm_backend_hc_env_run "$1" connect --session "$1" 2>/dev/null
+}
+
+# fm_backend_hc_rename_tab_doc: name <tab-id> in the core's `herdr-app`
+# document. A remote app adopts a labeled terminal into that document a second
+# or two after it starts, so this waits for the tab to appear within the same
+# bounded retries the local path uses, writes the whole document back with the
+# version read, and re-reads on a version conflict. Prints nothing; 0 only
+# once a read or write proves the name is in place.
+fm_backend_hc_rename_tab_doc() {  # <session> <tab-id> <name>
+  local session=$1 tab=$2 name=$3 tries=${FM_HC_TAB_RENAME_TRIES:-5} nap=${FM_HC_TAB_RENAME_SLEEP:-0.5}
+  local i=0 out value version present current newvalue kind
+  case "$tries" in ''|*[!0-9]*) tries=5 ;; esac
+  case "$nap" in ''|*[!0-9.]*) nap=0.5 ;; esac
+  while [ "$i" -lt "$tries" ]; do
+    i=$((i + 1))
+    out=$(fm_backend_hc_doc_rpc "$session" \
+      '{"jsonrpc":"2.0","id":1,"method":"doc.get","params":{"name":"herdr-app"}}') \
+      || { sleep "$nap"; continue; }
+    value=$(printf '%s' "$out" | jq -c '.result.value // empty' 2>/dev/null) || value=
+    version=$(printf '%s' "$out" | jq -r '.result.version // empty' 2>/dev/null) || version=
+    case "$version" in ''|*[!0-9]*) sleep "$nap"; continue ;; esac
+    present=$(printf '%s' "$value" | jq -e --arg t "$tab" 'any(.spaces[]?.tabs[]?; .id == $t)' 2>/dev/null) || present=
+    if [ -z "$present" ]; then
+      sleep "$nap"
+      continue
+    fi
+    current=$(printf '%s' "$value" | jq -r --arg t "$tab" 'first(.spaces[]?.tabs[]? | select(.id == $t) | .name) // ""' 2>/dev/null)
+    [ "$current" = "$name" ] && return 0
+    newvalue=$(printf '%s' "$value" | jq -c --arg t "$tab" --arg n "$name" \
+      '(.spaces // []) as $s | .spaces = ($s | map(.tabs = ((.tabs // []) | map(if .id == $t then .name = $n else . end))))' 2>/dev/null) || newvalue=
+    [ -n "$newvalue" ] || { sleep "$nap"; continue; }
+    out=$(fm_backend_hc_doc_rpc "$session" \
+      "$(printf '{"jsonrpc":"2.0","id":1,"method":"doc.set","params":{"name":"herdr-app","value":%s,"version":%s}}' "$newvalue" "$version")") \
+      || { sleep "$nap"; continue; }
+    [ -z "$(printf '%s' "$out" | jq -r '.result.version // empty' 2>/dev/null)" ] || return 0
+    kind=$(printf '%s' "$out" | jq -r '.error.data.kind // empty' 2>/dev/null)
+    [ "$kind" != conflict ] || sleep "$nap"
+  done
+  return 1
+}
+
 # fm_backend_hc_rename_tab: name <window-label>'s tab "FM <task>" in the
 # Herdr app. Projection lands a second or two after the terminal starts, so
 # the retries are bounded (FM_HC_TAB_RENAME_TRIES, default 5, and
-# FM_HC_TAB_RENAME_SLEEP seconds, default 0.5). A missing herdr-app or a
-# failed rename prints one notice and never fails the spawn: the tab name is
-# presentation only.
-fm_backend_hc_rename_tab() {  # <window-label> <tab-id>
-  local label=$1 tab=$2 name tries=${FM_HC_TAB_RENAME_TRIES:-5} nap=${FM_HC_TAB_RENAME_SLEEP:-0.5} out ok i=0
+# FM_HC_TAB_RENAME_SLEEP seconds, default 0.5). The local `herdr-app do
+# tab.rename` call is tried first; a missing app, a refused connection, or a
+# failed rename falls back to the core document, which is the only path a
+# remote app projection can show. When every path fails, one notice is
+# printed and the spawn never fails: the tab name is presentation only.
+fm_backend_hc_rename_tab() {  # <session> <window-label> <tab-id>
+  local session=$1 label=$2 tab=$3 name tries=${FM_HC_TAB_RENAME_TRIES:-5} nap=${FM_HC_TAB_RENAME_SLEEP:-0.5} out ok i=0
   case "$label" in fm-*) name=${label#fm-} ;; *) name=$label ;; esac
   name="FM $name"
   case "$tries" in ''|*[!0-9]*) tries=5 ;; esac
-  if ! command -v herdr-app >/dev/null 2>&1; then
-    printf 'notice: herdr-app is not on PATH; tab %s keeps its default name instead of "%s"\n' "$tab" "$name" >&2
-    return 0
+  case "$nap" in ''|*[!0-9.]*) nap=0.5 ;; esac
+  if command -v herdr-app >/dev/null 2>&1; then
+    while [ "$i" -lt "$tries" ]; do
+      i=$((i + 1))
+      sleep "$nap"
+      out=$(herdr-app 'do' tab.rename --id "$tab" --name "$name" 2>/dev/null) || continue
+      ok=$(printf '%s' "$out" | jq -r 'if has("ok") then (.ok|tostring) else "true" end' 2>/dev/null) || ok=
+      [ "$ok" != false ] && return 0
+    done
   fi
-  while [ "$i" -lt "$tries" ]; do
-    i=$((i + 1))
-    sleep "$nap"
-    out=$(herdr-app 'do' tab.rename --id "$tab" --name "$name" 2>/dev/null) || continue
-    ok=$(printf '%s' "$out" | jq -r 'if has("ok") then (.ok|tostring) else "true" end' 2>/dev/null) || ok=
-    [ "$ok" != false ] && return 0
-  done
-  printf 'notice: could not rename tab %s to "%s" through herdr-app; it keeps its default name\n' "$tab" "$name" >&2
+  fm_backend_hc_rename_tab_doc "$session" "$tab" "$name" && return 0
+  printf 'notice: could not rename tab %s to "%s" through herdr-app or its core; it keeps its default name\n' "$tab" "$name" >&2
   return 0
 }
 
@@ -366,7 +419,7 @@ fm_backend_hc_create_task() {  # <session> <window-label> <cwd>
     || { echo "error: hc run failed for $label: $out" >&2; return 1; }
   address=$(printf '%s' "$out" | jq -r '.address // empty' 2>/dev/null)
   fm_backend_hc_address_valid "$address" || { echo "error: hc run did not return a terminal address for $label (got: $out)" >&2; return 1; }
-  [ -z "$own" ] || fm_backend_hc_rename_tab "$label" "$scoped"
+  [ -z "$own" ] || fm_backend_hc_rename_tab "$session" "$label" "$scoped"
   printf '%s\n' "$address"
 }
 
