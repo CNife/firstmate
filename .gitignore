@@ -17,3 +17,4 @@ config/
 
 # 本机工具配置，不入库
 .omp/config.yml
+.omp/WATCHDOG.md
