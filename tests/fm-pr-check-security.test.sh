@@ -273,13 +273,18 @@ case " $* " in
         : > "$FM_TEST_GLAB_LOG.train"
         case "${FM_TEST_GLAB_TRAIN:-}" in
           car) printf '%s\n' '{"id":5,"status":"idle"}' ;;
-          gone) printf '%s\n' '{"message":"404 Not found"}'; printf '%s\n' 'glab: 404 Not Found (HTTP 404)' >&2; exit 1 ;;
+          gone) printf '%s\n' '{"message":"404 Not found"}'; printf '%s\n' 'glab: HTTP 404' >&2; exit 1 ;;
           fail) printf '%s\n' 'glab: 500 (HTTP 500)' >&2; exit 1 ;;
           neterr) printf '%s\n' 'glab: Get "https://gitlab.example/api/v4/projects/group%2Fproj404/merge_trains/merge_requests/1404": i/o timeout' >&2; exit 1 ;;
-          *) printf '%s\n' 'glab: 404 Not Found (HTTP 404)' >&2; exit 1 ;;
+          *) printf '%s\n' 'glab: HTTP 404' >&2; exit 1 ;;
         esac
         ;;
       *merge_trains)
+        if [ -n "${FM_TEST_GLAB_TRAINS_FAIL:-}" ]; then
+          printf '%s\n' '{"message":"error"}'
+          printf '%s\n' "glab: HTTP ${FM_TEST_GLAB_TRAINS_FAIL}" >&2
+          exit 1
+        fi
         if [ -n "${FM_TEST_GLAB_TRAINS+x}" ]; then
           printf '%s\n' "$FM_TEST_GLAB_TRAINS"
         elif [ "${FM_TEST_GLAB_TRAIN:-}" = gone ]; then
@@ -2538,6 +2543,54 @@ test_arming_baselines_an_already_degraded_change() {
     || fail "the merge-time re-record changed the watch's degraded marker"
   fm_pr_poll_artifacts_valid "$state" task-a "$POLL" || fail "the merge-time re-record did not republish a valid poll"
   pass "the merge-time re-record skips the baseline read and keeps the watch's marker"
+}
+
+test_absent_merge_trains_reads_as_not_on_train() {
+  local dir state url
+  url=https://gitlab.example/group/subgroup/project/-/merge_requests/7
+  dir=$(make_case merge-trains-absent)
+  state="$dir/home/state"
+  ln -sf "$REAL_JQ" "$dir/fakebin/jq"
+  write_task_meta "$dir" task-a
+  FM_TEST_GLAB_STATE=opened FM_TEST_GLAB_PIPELINE=success FM_TEST_GLAB_TRAINS_FAIL=404 \
+    run_check_entry "$dir" task-a "$url" >/dev/null 2> "$dir/absent.err" \
+    || fail "arming refused a project without merge trains: $(cat "$dir/absent.err")"
+  ! grep -qF 'inconclusive' "$dir/absent.err" || fail "an absent merge train was read as an unknown baseline"
+  [ -e "$state/task-a.check.sh" ] || fail "a project without merge trains published no poll"
+  grep -qF "pr=$url" "$state/task-a.meta" || fail "a project without merge trains recorded no merge request"
+  [ ! -e "$state/task-a.pr-poll-train" ] || fail "a project without merge trains recorded a train baseline"
+  rm -f "$state/.last-check"
+  FM_TEST_WATCH_STOP_WHEN="$state/.last-check" FM_TEST_GLAB_STATE=opened \
+    FM_TEST_GLAB_PIPELINE=success FM_TEST_GLAB_TRAINS_FAIL=404 \
+    run_watcher_bounded "$dir/home" "$dir/fakebin" > "$dir/watch.out" 2> "$dir/watch.err" || true
+  [ -e "$state/.last-check" ] || fail "the watcher never polled a project without merge trains"
+  assert_no_grep 'degraded after ready' "$dir/watch.out" "an absent merge train woke as a degraded change"
+  [ ! -s "$state/.wake-queue" ] || fail "an absent merge train queued a wake: $(cat "$state/.wake-queue")"
+
+  dir=$(make_case merge-trains-absent-degraded)
+  state="$dir/home/state"
+  ln -sf "$REAL_JQ" "$dir/fakebin/jq"
+  write_task_meta "$dir" task-a
+  FM_TEST_GLAB_STATE=opened FM_TEST_GLAB_PIPELINE=failed FM_TEST_GLAB_TRAINS_FAIL=404 \
+    run_check_entry "$dir" task-a "$url" >/dev/null 2> "$dir/absent-degraded.err" \
+    || fail "arming refused a degraded merge request without merge trains: $(cat "$dir/absent-degraded.err")"
+  ! grep -qF 'inconclusive' "$dir/absent-degraded.err" \
+    || fail "a degraded merge request without merge trains was read as an unknown baseline"
+  [ -e "$state/task-a.pr-poll-degraded" ] || fail "arming did not baseline the already failing pipeline"
+  [ ! -e "$state/task-a.pr-poll-train" ] || fail "a degraded merge request recorded a train baseline"
+
+  dir=$(make_case merge-trains-unreadable)
+  state="$dir/home/state"
+  ln -sf "$REAL_JQ" "$dir/fakebin/jq"
+  write_task_meta "$dir" task-a
+  if FM_TEST_GLAB_STATE=opened FM_TEST_GLAB_PIPELINE=success FM_TEST_GLAB_TRAINS_FAIL=500 \
+      run_check_entry "$dir" task-a "$url" >/dev/null 2> "$dir/unreadable.err"; then
+    fail "arming accepted an unreadable merge-train list"
+  fi
+  grep -qF 'merge-train baseline read was inconclusive' "$dir/unreadable.err" \
+    || fail "an HTTP 500 merge-train read was not reported as inconclusive: $(cat "$dir/unreadable.err")"
+  [ ! -e "$state/task-a.check.sh" ] || fail "an unreadable merge-train list published a poll"
+  pass "a merge train read answering 404 is an absent train, while any other failure stays unknown"
 }
 
 test_rearm_failure_after_partial_publish_restores_watch_identities() {
@@ -5759,6 +5812,7 @@ test_github_enterprise_config_resolution
 test_github_enterprise_hosts
 test_gitlab_merge_watch
 test_arming_baselines_an_already_degraded_change
+test_absent_merge_trains_reads_as_not_on_train
 test_forgejo_merge_watch
 test_forgejo_login_list_shapes
 test_gerrit_merge_watch
