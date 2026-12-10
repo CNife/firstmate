@@ -362,10 +362,20 @@ case "$provider" in
           fi
         elif [ "$car_rc" -ne 0 ]; then
           case $car_err in
-            *'(HTTP 404)'*) ;;
+            *HTTP\ 404*) ;;
             *) [ "$unknown" -eq 3 ] && printf '%s\n' train=unknown; exit 0 ;;
           esac
-          trains=$(gitlab_detail_read "projects/$enc/merge_trains" 2>/dev/null) || { [ "$unknown" -eq 3 ] && printf '%s\n' train=unknown; exit 0; }
+          trains_errfile=$(mktemp "${TMPDIR:-/tmp}/fm-pr-poll.XXXXXX") || exit $unknown
+          trains=$(gitlab_detail_read "projects/$enc/merge_trains" 2>"$trains_errfile")
+          trains_rc=$?
+          trains_err=$(cat "$trains_errfile" 2>/dev/null)
+          rm -f "$trains_errfile"
+          if [ "$trains_rc" -ne 0 ]; then
+            case $trains_err in
+              *HTTP\ 404*) exit 0 ;;
+              *) [ "$unknown" -eq 3 ] && printf '%s\n' train=unknown; exit 0 ;;
+            esac
+          fi
           present=$(printf '%s' "$trains" | jq -er --argjson iid "$number" '
             if type == "array" then
               [ .[].cars[]? | select(.merge_request.iid == $iid) ] | length == 0
@@ -424,23 +434,37 @@ case "$provider" in
         [ "${#line}" -le 2000 ] || exit 0
         printf '%s\n' "$line"
         if [ "$unknown" -eq 3 ]; then
-          baseline_car=$(GITLAB_HOST=$host glab api "projects/$enc/merge_trains/merge_requests/$number" 2>/dev/null) || baseline_car=
-          if [ -n "$baseline_car" ] && printf '%s' "$baseline_car" | jq -e 'type == "object" and (.id | type) == "number"' >/dev/null 2>&1; then
+          baseline_errfile=$(mktemp "${TMPDIR:-/tmp}/fm-pr-poll.XXXXXX") || exit $unknown
+          baseline_car=$(GITLAB_HOST=$host glab api "projects/$enc/merge_trains/merge_requests/$number" 2>"$baseline_errfile")
+          baseline_car_rc=$?
+          baseline_car_err=$(cat "$baseline_errfile" 2>/dev/null)
+          if [ "$baseline_car_rc" -eq 0 ] && printf '%s' "$baseline_car" | jq -e 'type == "object" and (.id | type) == "number"' >/dev/null 2>&1; then
             printf '%s\n' ontrain
           else
-            baseline_trains=$(gitlab_detail_read "projects/$enc/merge_trains" 2>/dev/null) || baseline_trains=
-            baseline_absent=$(printf '%s' "$baseline_trains" | jq -er --argjson iid "$number" '
-              if type == "array" then
-                [ .[].cars[]? | select(.merge_request.iid == $iid) ] | length == 0
-              else
-                error("invalid merge train list")
-              end' 2>/dev/null) || baseline_absent=false
-            if [ "$baseline_absent" = true ]; then
-              :
-            else
+            baseline_absent=false
+            case $baseline_car_err in
+              *HTTP\ 404*) baseline_absent=true ;;
+              *)
+                baseline_trains=$(gitlab_detail_read "projects/$enc/merge_trains" 2>"$baseline_errfile") || baseline_trains=
+                baseline_trains_err=$(cat "$baseline_errfile" 2>/dev/null)
+                case $baseline_trains_err in
+                  *HTTP\ 404*) baseline_absent=true ;;
+                  *)
+                    baseline_absent=$(printf '%s' "$baseline_trains" | jq -er --argjson iid "$number" '
+                      if type == "array" then
+                        [ .[].cars[]? | select(.merge_request.iid == $iid) ] | length == 0
+                      else
+                        error("invalid merge train list")
+                      end' 2>/dev/null) || baseline_absent=false
+                    ;;
+                esac
+                ;;
+            esac
+            if [ "$baseline_absent" != true ]; then
               printf '%s\n' train=unknown
             fi
           fi
+          rm -f "$baseline_errfile"
         fi
         ;;
     esac
