@@ -5584,7 +5584,7 @@ EOF
     ;;
   tern)
     TERN_SESSION_ID=$(fm_backend_tern_container_ensure) || exit 1
-    TERN_TASK_IDS=$(fm_backend_tern_create_task "$W" "$PROJ_ABS") || exit 1
+    TERN_TASK_IDS=$(fm_backend_tern_create_task "$W" "$PROJ_ABS" "$TERN_SESSION_ID") || exit 1
     read -r TERN_TAB_ID TERN_BLOCK_ID <<EOF
 $TERN_TASK_IDS
 EOF
