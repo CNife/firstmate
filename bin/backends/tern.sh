@@ -15,14 +15,21 @@
 # every descendant process of a block, so bin/fm-backend.sh's fm_backend_detect
 # never reads them (docs/tern-backend.md "Selection is explicit").
 #
-# Container shape: ONE Tern session per firstmate home, named
-# fm-<hometag> (bin/fm-backend-hometag-lib.sh; FM_TERN_SESSION overrides the
-# NAME for test isolation, mirroring FM_ZELLIJ_SESSION/HERDR_SESSION), and ONE
-# keep-open tab per task whose tab is renamed to the home-scoped title
+# Container shape: ONE keep-open tab per task, renamed to the home-scoped title
 # fm-<hometag>-<id> (fm_backend_tern_scoped_title), with one block as the
-# endpoint. `tern new session` seeds the session with one ordinary shell tab;
-# this adapter leaves it alone, which also keeps the session alive after the
-# last task tab closes.
+# endpoint. The session is the one Firstmate itself runs in when Firstmate sits
+# inside a Tern block (TERM_PROGRAM=tern with TERN_PANE set): the single session
+# owning TERN_PANE is resolved strictly from `tern ls --json` and a malformed
+# TERN_PANE, an unreadable inventory, no match, or several matches refuse the
+# spawn instead of guessing or creating anything (fm_backend_tern_launcher_session).
+# FM_TERN_SESSION overrides both paths with a session NAME for test isolation,
+# mirroring FM_ZELLIJ_SESSION/HERDR_SESSION. Outside a Tern block the adapter
+# falls back to its own home-owned session named fm-<hometag>
+# (bin/fm-backend-hometag-lib.sh), created on demand with `tern new session`,
+# which seeds it with one ordinary shell tab this adapter leaves alone so the
+# session stays alive after the last task tab closes. The inherited captain
+# session is never created, renamed, or seeded, and project code isolation
+# stays treehouse's job.
 #
 # Target string shape: "<session-id>:<block-id>", two bare unsigned decimal
 # ids with no embedded colon, so splitting on the FIRST colon is unambiguous
@@ -274,23 +281,82 @@ fm_backend_tern_session_id_for_name() {  # <ls-json> <name>
     '[.sessions[]? | select(.name == $name) | (.id | tostring)] | .[0] // empty' 2>/dev/null
 }
 
+# fm_backend_tern_sessions_holding_block: the ids of the sessions whose tabs
+# hold <block-id> in the quoted listing <ls-json>, one per line.
+fm_backend_tern_sessions_holding_block() {  # <ls-json> <block-id>
+  printf '%s' "$1" | jq -r --arg bid "$2" '
+    .sessions[]?
+    | select([(.tabs // [])[] | (.blocks // [])[] | select((.id | tostring) == $bid)] | length > 0)
+    | (.id | tostring)' 2>/dev/null
+}
+
+# fm_backend_tern_launcher_session: the Tern session this process runs
+# directly inside. Returns 2 when this process is not in a Tern block
+# (TERM_PROGRAM or TERN_PANE absent). Otherwise returns 0 and prints that
+# session's numeric id only when the inventory shows TERN_PANE inside exactly
+# one session, and returns 1 with a refusal otherwise: a malformed TERN_PANE, an
+# unreadable inventory, no matching session, or several matching sessions. The
+# caller may pass a listing it already read; otherwise this reads one.
+fm_backend_tern_launcher_session() {  # [<ls-json>]
+  local listing=${1:-} matches count
+  [ "${TERM_PROGRAM:-}" = tern ] && [ -n "${TERN_PANE:-}" ] || return 2
+  fm_backend_tern_valid_id "$TERN_PANE" \
+    || { echo "error: TERN_PANE '$TERN_PANE' is not a valid tern block id; refusing to resolve the launcher session" >&2; return 1; }
+  if [ -z "$listing" ]; then
+    listing=$(fm_backend_tern_ls_json) || { echo "error: 'tern ls --json' failed; cannot resolve block $TERN_PANE to its Tern session" >&2; return 1; }
+  fi
+  matches=$(fm_backend_tern_sessions_holding_block "$listing" "$TERN_PANE") \
+    || { echo "error: could not search 'tern ls --json' for block $TERN_PANE" >&2; return 1; }
+  count=$(printf '%s\n' "$matches" | grep -c . || true)
+  case "$count" in
+    1)
+      fm_backend_tern_valid_id "$matches" \
+        || { echo "error: block $TERN_PANE matched a Tern session id that is not numeric ('$matches')" >&2; return 1; }
+      printf '%s' "$matches"
+      ;;
+    0) echo "error: no Tern session in 'tern ls --json' holds block $TERN_PANE; refusing to guess or create one" >&2; return 1 ;;
+    *) echo "error: $count Tern sessions claim block $TERN_PANE; refusing to guess which session to use" >&2; return 1 ;;
+  esac
+}
+
+# fm_backend_tern_resolve_session: the session id a spawn must use, from the
+# quoted listing <ls-json>, without creating anything. FM_TERN_SESSION wins and
+# resolves its NAME (empty when absent, so container_ensure may create it);
+# otherwise inside a Tern block the one session owning TERN_PANE is required
+# and any refusal is fatal; otherwise this home's fm-<hometag> session is
+# looked up by name (empty when absent).
+fm_backend_tern_resolve_session() {  # <ls-json>
+  local sid
+  if [ -n "${FM_TERN_SESSION:-}" ]; then
+    fm_backend_tern_session_id_for_name "$1" "$FM_TERN_SESSION"
+    return 0
+  fi
+  if [ "${TERM_PROGRAM:-}" = tern ] && [ -n "${TERN_PANE:-}" ]; then
+    sid=$(fm_backend_tern_launcher_session "$1") || return 1
+    printf '%s' "$sid"
+    return 0
+  fi
+  fm_backend_tern_session_id_for_name "$1" "$(fm_backend_tern_session_name)"
+}
+
 # fm_backend_tern_container_ensure: the full spawn-time container-ensure
 # sequence (version gate, session). Echoes the numeric session id, nothing else.
-# `tern new session` is only run when no session of this home's name is listed;
-# its own output is not parsed, the id is re-read from the listing.
+# The launcher and FM_TERN_SESSION paths only resolve an existing session;
+# `tern new session` is run only for this home's own name when it is not
+# listed. Its own output is not parsed, the id is re-read from the listing.
 fm_backend_tern_container_ensure() {
   local name listing sid out
   fm_backend_tern_version_check || return 1
-  name=$(fm_backend_tern_session_name)
-  case "$name" in
-    ''|-*|*[[:cntrl:]]*)
-      echo "error: refusing tern session name '$name' (empty, leading dash, or control characters)" >&2
-      return 1
-      ;;
-  esac
   listing=$(fm_backend_tern_ls_json) || { echo "error: 'tern ls --json' failed; is a Tern window or session daemon reachable from this shell?" >&2; return 1; }
-  sid=$(fm_backend_tern_session_id_for_name "$listing" "$name")
+  sid=$(fm_backend_tern_resolve_session "$listing") || return 1
+  name=$(fm_backend_tern_session_name)
   if [ -z "$sid" ]; then
+    case "$name" in
+      ''|-*|*[[:cntrl:]]*)
+        echo "error: refusing tern session name '$name' (empty, leading dash, or control characters)" >&2
+        return 1
+        ;;
+    esac
     out=$(fm_backend_tern_cli new session "$name" 2>&1) || { echo "error: tern new session failed for '$name': $out" >&2; return 1; }
     listing=$(fm_backend_tern_ls_json) || { echo "error: 'tern ls --json' failed after creating session '$name'" >&2; return 1; }
     sid=$(fm_backend_tern_session_id_for_name "$listing" "$name")
@@ -334,24 +400,32 @@ fm_backend_tern_endpoint_state() {  # <session-id> <block-id> [expected-title]
   printf '%s' "$verdict"
 }
 
-# fm_backend_tern_create_task: create the task's tab (one block) in the home's
-# session, refusing an existing tab of the same scoped title. The session is
-# found by name, so no container argument is needed. The tab is created
-# keep-open so a finished program stays readable, renamed to the scoped title,
-# and the rename is read back before the endpoint is handed out: every later
-# operation checks that title, so a tern that did not keep it must fail here,
-# loudly, and not silently at the first steer. Echoes "<tab-id> <block-id>".
-fm_backend_tern_create_task() {  # <label> <cwd>
-  local label=$1 cwd=$2 title name listing sid dup out tab block state kind i=0
+# fm_backend_tern_create_task: create the task's tab (one block) in the session
+# container_ensure resolved, refusing an existing tab of the same scoped title.
+# <session-id> is that resolved id, so the tab lands in exactly the session the
+# launcher bound; without it the adapter resolves the session itself but never
+# creates one. The tab is created keep-open so a finished program stays
+# readable, renamed to the scoped title, and the rename is read back before the
+# endpoint is handed out: every later operation checks that title, so a tern
+# that did not keep it must fail here, loudly, and not silently at the first
+# steer. Echoes "<tab-id> <block-id>".
+fm_backend_tern_create_task() {  # <label> <cwd> [<session-id>]
+  local label=$1 cwd=$2 sid=${3:-} title name listing dup exists out tab block state kind i=0
   title=$(fm_backend_tern_scoped_title "$label")
-  name=$(fm_backend_tern_session_name)
   listing=$(fm_backend_tern_ls_json) || { echo "error: 'tern ls --json' failed; cannot create tab '$title'" >&2; return 1; }
-  sid=$(fm_backend_tern_session_id_for_name "$listing" "$name")
-  fm_backend_tern_valid_id "$sid" || { echo "error: tern session '$name' does not exist; run container_ensure first" >&2; return 1; }
+  if [ -n "$sid" ]; then
+    fm_backend_tern_valid_id "$sid" || { echo "error: tern session id '$sid' is not a valid 64-bit id" >&2; return 1; }
+    exists=$(printf '%s' "$listing" | jq -r --arg sid "$sid" '[.sessions[]? | select((.id | tostring) == $sid)] | length' 2>/dev/null)
+    [ "$exists" = 1 ] || { echo "error: tern session '$sid' does not exist; run container_ensure first" >&2; return 1; }
+  else
+    name=$(fm_backend_tern_session_name)
+    sid=$(fm_backend_tern_resolve_session "$listing") || return 1
+    fm_backend_tern_valid_id "$sid" || { echo "error: tern session '$name' does not exist; run container_ensure first" >&2; return 1; }
+  fi
   dup=$(printf '%s' "$listing" | jq -r --arg sid "$sid" --arg want "$title" \
     '[.sessions[]? | select((.id | tostring) == $sid) | (.tabs // [])[] | select((.name // "") == $want) | (.id | tostring)] | .[0] // empty' 2>/dev/null)
   if [ -n "$dup" ]; then
-    echo "error: tern tab '$title' already exists in session '$name'" >&2
+    echo "error: tern tab '$title' already exists in session '${name:-$sid}'" >&2
     return 1
   fi
   out=$(fm_backend_tern_cli new tab "$sid" --cwd "$cwd" --keep-open --json) || { echo "error: tern new tab failed for '$title'" >&2; return 1; }
@@ -920,18 +994,20 @@ fm_backend_tern_kill() {  # <target> [unused] [expected-label]
   esac
 }
 
-# fm_backend_tern_list_live: recovery/orphan discovery. Lists every tab of this
-# home's session whose title carries THIS home's scoped prefix
-# (fm-<hometag>-), by TITLE, never by a stored id. One
+# fm_backend_tern_list_live: recovery/orphan discovery. Lists every tab whose
+# title carries THIS home's scoped prefix (fm-<hometag>-), by TITLE, never by a
+# stored id. With FM_TERN_SESSION set (tests/smoke) only that named session is
+# read; otherwise every session in the inventory is, because task tabs may live
+# in the captain's own session when the launcher session was inherited. One
 # "<session-id>:<block-id>\t<plain fm-<id> label>" line per live task tab, the
 # home tag stripped back off. Read-only: an unreadable inventory lists nothing.
 fm_backend_tern_list_live() {
   local name prefix listing
-  name=$(fm_backend_tern_session_name)
+  name=${FM_TERN_SESSION:-}
   prefix="fm-$(fm_backend_tern_home_label)-"
   listing=$(fm_backend_tern_ls_json) || return 0
   printf '%s' "$listing" | jq -r --arg name "$name" --arg prefix "$prefix" '
-    .sessions[]? | select(.name == $name) | (.id | tostring) as $sid
+    .sessions[]? | select(($name == "") or (.name == $name)) | (.id | tostring) as $sid
     | (.tabs // [])[] | select((.name // "") | startswith($prefix))
     | select(((.blocks // []) | length) > 0)
     | "\($sid):\(.blocks[0].id | tostring)\tfm-\(.name | ltrimstr($prefix))"' 2>/dev/null
