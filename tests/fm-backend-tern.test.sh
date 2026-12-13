@@ -100,6 +100,22 @@ run_tern() {
     bash -c ". \"\$0/bin/backends/tern.sh\"; $snippet" "$ROOT" "$@"
 }
 
+# tern_env <dir> [VAR=value...] <snippet>: like run_tern, but the Tern markers
+# and FM_TERN_SESSION start unset, so a launcher case sets only what it means.
+tern_env() {
+  local dir=$1
+  shift
+  (
+    unset TERM_PROGRAM TERN_PANE TERN_PANE_SOCKET TERN_WINDOW_KEY FM_TERN_SESSION
+    while [ $# -gt 1 ]; do
+      export "${1?}"
+      shift
+    done
+    PATH="$dir/fakebin:$PATH" FM_TERN_LOG="$dir/log" FM_TERN_RESPONSES="$dir/responses" \
+      bash -c ". \"\$0/bin/backends/tern.sh\"; $1" "$ROOT"
+  )
+}
+
 # --- fixture builders: the shapes `tern ls --json`, `tern process --json` and
 # `tern ctl state` print, with 64-bit ids as RAW integers like the real CLI.
 
@@ -351,6 +367,105 @@ test_container_ensure_fails_when_inventory_unreadable() {
   pass "fm_backend_tern_container_ensure: an unreadable inventory fails instead of creating a duplicate session"
 }
 
+test_container_ensure_binds_the_launcher_session() {
+  local dir out title listing
+  dir=$(new_case container-launcher)
+  title=$(tern_expected_title fm-newtask)
+  # The captain's own non-fm session owns $TERN_PANE; a Default session also
+  # exists and must never be chosen for the task.
+  listing=$(session_json 1 Default "$(tab_json 3 null "$(block_json 2)")")
+  listing="$listing",$(session_json "$SID" captain-workspace "$(tab_json 9007199254741001 main "$(block_json "$BLK")")")
+  printf '{"sessions":[%s],"detached":[]}\n' "$listing" > "$dir/responses/1.out"
+  out=$( tern_env "$dir" TERM_PROGRAM=tern "TERN_PANE=$BLK" 'fm_backend_tern_container_ensure' )
+  [ "$out" = "$SID" ] || fail "container_ensure should bind the launcher's session id '$SID', got '$out'"
+  assert_not_contains "$(cat "$dir/log")" "${US}new${US}session" "launcher inheritance must never create a session"
+  assert_equals 1 "$(count_calls "$dir" "${US}ls${US}--json")" "container_ensure should resolve the launcher from one inventory read"
+
+  : > "$dir/log"
+  printf '{"sessions":[%s],"detached":[]}\n' "$listing" > "$dir/responses/2.out"
+  printf '{"session":%s,"tab":%s,"block":%s}\n' "$SID" "$TAB" "$BLK_NEIGHBOR" > "$dir/responses/3.out"
+  printf '{"sessions":[%s],"detached":[]}\n' \
+    "$(session_json 1 Default "$(tab_json 3 null "$(block_json 2)")"),$(session_json "$SID" captain-workspace "$(tab_json 9007199254741001 main "$(block_json "$BLK")")" "$(tab_json "$TAB" "$title" "$(block_json "$BLK_NEIGHBOR")")")" \
+    > "$dir/responses/5.out"
+  out=$( tern_env "$dir" TERM_PROGRAM=tern "TERN_PANE=$BLK" "fm_backend_tern_create_task fm-newtask /tmp/proj $SID" )
+  [ "$out" = "$TAB $BLK_NEIGHBOR" ] || fail "create_task should open the tab in the given session and print its exact ids, got '$out'"
+  assert_contains "$(cat "$dir/log")" "tern${US}new${US}tab${US}$SID${US}--cwd${US}/tmp/proj" \
+    "create_task with an explicit session id must open the tab in that exact session"
+  assert_contains "$(cat "$dir/log")" "tern${US}rename${US}$SID/$BLK_NEIGHBOR${US}$title" \
+    "the new tab must be renamed through the one-session selector of the inherited session"
+  assert_not_contains "$(cat "$dir/log")" "${US}new${US}session" "inherited-session task creation must not create a session"
+  pass "fm_backend_tern_*: inside a Tern block the task joins the session owning \$TERN_PANE (Default present, 64-bit id) and no session is created"
+}
+
+test_container_ensure_refuses_an_unproven_launcher_session() {
+  local dir out status
+  # A malformed TERN_PANE is refused even though the inventory is readable.
+  dir=$(new_case launcher-bad-pane)
+  ls_with_block "$dir" 1
+  out=$( tern_env "$dir" TERM_PROGRAM=tern TERN_PANE=not-a-block 'fm_backend_tern_container_ensure' 2>&1 )
+  status=$?
+  [ "$status" -ne 0 ] || fail "container_ensure should refuse a non-numeric TERN_PANE"
+  assert_contains "$out" "TERN_PANE" "the refusal should name the malformed TERN_PANE"
+  assert_not_contains "$(cat "$dir/log")" "${US}new${US}session" "a malformed TERN_PANE must never create a session"
+
+  # The inventory does not hold that block.
+  dir=$(new_case launcher-no-session)
+  ls_without_block "$dir" 1
+  out=$( tern_env "$dir" TERM_PROGRAM=tern "TERN_PANE=$BLK" 'fm_backend_tern_container_ensure' 2>&1 )
+  status=$?
+  [ "$status" -ne 0 ] || fail "container_ensure should refuse when no session holds TERN_PANE"
+  assert_contains "$out" "no Tern session" "the refusal should say no session holds the block"
+  assert_not_contains "$(cat "$dir/log")" "${US}new${US}session" "an unmatched TERN_PANE must never fall back to creating fm-<hometag>"
+
+  # Two sessions claim the same block.
+  dir=$(new_case launcher-ambiguous)
+  ls_write "$dir" 1 \
+    "$(session_json "$SID" captain-a "$(tab_json "$TAB" null "$(block_json "$BLK")")")" \
+    "$(session_json "$SID2" captain-b "$(tab_json 9007199254741001 null "$(block_json "$BLK")")")"
+  out=$( tern_env "$dir" TERM_PROGRAM=tern "TERN_PANE=$BLK" 'fm_backend_tern_container_ensure' 2>&1 )
+  status=$?
+  [ "$status" -ne 0 ] || fail "container_ensure should refuse when several sessions claim TERN_PANE"
+  assert_contains "$out" "refusing to guess" "an ambiguous launcher session must refuse loudly"
+  assert_not_contains "$(cat "$dir/log")" "${US}new${US}session" "an ambiguous TERN_PANE must never create a session"
+
+  # An unreadable inventory cannot prove the owner.
+  dir=$(new_case launcher-unreadable)
+  printf '1\n' > "$dir/responses/1.exit"
+  out=$( tern_env "$dir" TERM_PROGRAM=tern "TERN_PANE=$BLK" 'fm_backend_tern_container_ensure' 2>&1 )
+  status=$?
+  [ "$status" -ne 0 ] || fail "container_ensure should refuse when the launcher inventory is unreadable"
+  assert_contains "$out" "tern ls --json" "the refusal should name the unreadable inventory"
+  assert_not_contains "$(cat "$dir/log")" "${US}new${US}session" "an unreadable inventory must never create a session"
+
+  # TERM_PROGRAM=tern without TERN_PANE is not inside a block: the home
+  # session fallback still applies.
+  dir=$(new_case launcher-no-pane-marker)
+  ls_write "$dir" 1 "$(session_json 1 Default "$(tab_json 3 null "$(block_json 2)")")"
+  ls_write "$dir" 3 "$(session_json "$SID2" "fm-$(tern_expected_home_label)" "$(tab_json "$TAB" null "$(block_json "$BLK")")")"
+  out=$( tern_env "$dir" TERM_PROGRAM=tern 'fm_backend_tern_container_ensure' )
+  [ "$out" = "$SID2" ] || fail "without TERN_PANE container_ensure should fall back to the fm-<hometag> session, got '$out'"
+  assert_contains "$(cat "$dir/log")" "tern${US}new${US}session${US}fm-$(tern_expected_home_label)" \
+    "an incomplete Tern block environment must keep the home-session fallback"
+  pass "fm_backend_tern_container_ensure: an unprovable launcher session (bad pane, no match, several matches, unreadable) refuses instead of guessing; no marker still falls back"
+}
+
+test_fm_tern_session_overrides_the_launcher_session() {
+  local dir out
+  dir=$(new_case launcher-override)
+  ls_write "$dir" 1 \
+    "$(session_json "$SID" fm-test-ctr "$(tab_json 3 null "$(block_json 2)")")" \
+    "$(session_json "$SID2" captain-workspace "$(tab_json "$TAB" null "$(block_json "$BLK")")")"
+  out=$( tern_env "$dir" FM_TERN_SESSION=fm-test-ctr TERM_PROGRAM=tern "TERN_PANE=$BLK" 'fm_backend_tern_container_ensure' )
+  [ "$out" = "$SID" ] || fail "FM_TERN_SESSION must win over launcher inheritance, got '$out'"
+  assert_not_contains "$(cat "$dir/log")" "${US}new${US}session" "the named test session already exists"
+
+  : > "$dir/log"
+  ls_write "$dir" 2 "$(session_json "$SID" fm-test-ctr "$(tab_json 3 null "$(block_json 2)")")"
+  out=$( tern_env "$dir" FM_TERN_SESSION=fm-test-ctr TERM_PROGRAM=tern TERN_PANE=garbage 'fm_backend_tern_container_ensure' )
+  [ "$out" = "$SID" ] || fail "a malformed TERN_PANE must not affect an explicit FM_TERN_SESSION, got '$out'"
+  pass "fm_backend_tern_container_ensure: FM_TERN_SESSION overrides launcher inheritance, including its TERN_PANE validation"
+}
+
 # --- create_task ----------------------------------------------------------------------
 
 test_create_task_creates_keep_open_tab_and_renames_it() {
@@ -434,6 +549,17 @@ test_create_task_fails_when_the_title_does_not_read_back() {
   [ "$status" -ne 0 ] || fail "create_task must fail loudly when tern did not keep the tab title (every later operation checks it)"
   assert_contains "$(cat "$dir/log")" "tern${US}close${US}$SEL" "create_task should close the block it created but could not title"
   pass "fm_backend_tern_create_task: a title that never reads back fails the create and closes the new block"
+}
+
+test_create_task_refuses_an_unknown_explicit_session() {
+  local dir status
+  dir=$(new_case create-task-unknown-sid)
+  ls_write "$dir" 1 "$(session_json "$SID" fm-test-ctr "$(tab_json 3 null "$(block_json 2)")")"
+  tern_env "$dir" "fm_backend_tern_create_task fm-newtask /tmp/proj $SID2" >/dev/null 2>&1
+  status=$?
+  [ "$status" -ne 0 ] || fail "create_task should refuse an explicit session id the inventory does not list"
+  assert_not_contains "$(cat "$dir/log")" "${US}new${US}tab" "an unknown session id must be refused before opening any tab"
+  pass "fm_backend_tern_create_task: an explicit session id the inventory does not list is refused before any tab is created"
 }
 
 # --- target_ready --------------------------------------------------------------------
@@ -1088,6 +1214,21 @@ test_list_live_lists_only_this_homes_task_tabs() {
   pass "fm_backend_tern_list_live: lists only this home's scoped task tabs in its own session, as plain fm-<id> labels"
 }
 
+test_list_live_scans_every_session_without_an_override() {
+  local dir out title title2
+  dir=$(new_case list-live-all-sessions)
+  title=$(tern_expected_title fm-task1)
+  title2=$(tern_expected_title fm-task2)
+  ls_write "$dir" 1 \
+    "$(session_json "$SID" captain-workspace "$(tab_json "$TAB" "$title" "$(block_json "$BLK")")")" \
+    "$(session_json "$SID2" Default "$(tab_json 9007199254741001 "$title2" "$(block_json "$BLK_NEIGHBOR")")")" \
+    "$(session_json 9007199254741003 other-home "$(tab_json 9007199254741005 fm-other-home-ghost "$(block_json 9007199254741007)")")"
+  out=$( tern_env "$dir" 'fm_backend_tern_list_live' )
+  [ "$out" = "$SID:$BLK"$'\t'fm-task1$'\n'"$SID2:$BLK_NEIGHBOR"$'\t'fm-task2 ] \
+    || fail "without FM_TERN_SESSION list_live should find this home's task tabs in every session (including Default) and skip other homes, got '$out'"
+  pass "fm_backend_tern_list_live: without FM_TERN_SESSION, task tabs are discovered across all sessions and other homes stay excluded"
+}
+
 # --- dispatcher wiring ------------------------------------------------------------------------------------------
 
 test_dispatch_visible_capture_routes_tern() {
@@ -1689,6 +1830,33 @@ EOF
   pass "fm-spawn.sh --backend tern: a cleared allowlist launch keeps TERM_PROGRAM and the TERN_* identity, drops the rest, and invents nothing"
 }
 
+test_spawn_tern_inherits_the_launcher_session() {
+  local rec meta
+  rec=$(make_spawn_case inherit tern-inherit-a1)
+  IFS='|' read -r CASE_DIR HOME_DIR PROJ_DIR WT_DIR FAKEBIN_DIR <<EOF
+$rec
+EOF
+  # The captain's own session already exists and hosts the block this spawn
+  # runs in; no FM_TERN_SESSION names a home session.
+  mkdir -p "$CASE_DIR/tern-state"
+  printf 'captain\n' > "$CASE_DIR/tern-state/session"
+  : > "$CASE_DIR/launch.log"
+  : > "$CASE_DIR/pane.log"
+  SPAWN_OUT=$(TERM_PROGRAM=tern TERN_PANE=9007199254740999 \
+    FM_TERN_STATE="$CASE_DIR/tern-state" \
+    FM_FAKE_LAUNCH_LOG="$CASE_DIR/launch.log" FM_FAKE_PANE_LOG="$CASE_DIR/pane.log" \
+    fm_test_run_spawn "$HOME_DIR" "$WT_DIR" "$FAKEBIN_DIR" tern-inherit-a1 "$PROJ_DIR" --mode no-mistakes --yolo off --backend tern)
+  SPAWN_STATUS=$?
+  expect_code 0 "$SPAWN_STATUS" "a tern spawn inside a block should join its session: $SPAWN_OUT"
+  meta="$HOME_DIR/state/tern-inherit-a1.meta"
+  assert_equals "$SID" "$(fm_meta_get "$meta" tern_session_id)" "the record must name the inherited session id"
+  assert_equals "$SID:$BLK" "$(fm_meta_get "$meta" window)" "the endpoint must live in the inherited session"
+  assert_not_contains "$(cat "$CASE_DIR/tern-state/calls")" "new${US}session" "inheriting a launcher session must never create a home session"
+  assert_contains "$(cat "$CASE_DIR/tern-state/calls")" "new${US}tab${US}$SID${US}--cwd${US}$PROJ_DIR" \
+    "the task tab must be opened in the inherited session"
+  pass "fm-spawn.sh --backend tern: inside a Tern block the task tab and record bind to the session owning \$TERN_PANE, with no home session created"
+}
+
 # shellcheck source=/dev/null
 . "$ROOT/bin/fm-backend.sh"
 
@@ -1701,12 +1869,16 @@ test_container_ensure_default_name_is_home_scoped
 test_container_ensure_refuses_old_version
 test_container_ensure_accepts_double_digit_minor_version
 test_container_ensure_fails_when_inventory_unreadable
+test_container_ensure_binds_the_launcher_session
+test_container_ensure_refuses_an_unproven_launcher_session
+test_fm_tern_session_overrides_the_launcher_session
 test_create_task_creates_keep_open_tab_and_renames_it
 test_create_task_fails_without_session
 test_create_task_fails_on_unparseable_new_tab_output
 test_create_task_closes_its_block_when_rename_fails
 test_create_task_refuses_a_duplicate_tab_title
 test_create_task_fails_when_the_title_does_not_read_back
+test_create_task_refuses_an_unknown_explicit_session
 test_target_ready_requires_the_block_in_that_session
 test_target_ready_checks_expected_label
 test_capture_passes_surfaces_and_scrollback_and_trims_locally
@@ -1741,6 +1913,7 @@ test_kill_distinguishes_failed_close_from_gone
 test_kill_refuses_a_block_that_moved_to_another_session
 test_kill_refuses_a_block_whose_tab_was_renamed
 test_list_live_lists_only_this_homes_task_tabs
+test_list_live_scans_every_session_without_an_override
 test_dispatch_visible_capture_routes_tern
 test_dispatch_target_exists_routes_tern
 test_dispatch_send_key_capture_and_kill_route_tern
@@ -1759,6 +1932,7 @@ test_endpoint_validation_refuses_unsafe_tern_records
 test_secondmate_spawn_refuses_tern_backend
 test_spawn_tern_records_endpoint_metadata
 test_spawn_tern_launch_keeps_tern_environment_under_allowlist
+test_spawn_tern_inherits_the_launcher_session
 test_safety_guard_accepts_only_the_listed_fm_test_session
 test_safety_guard_compares_64_bit_ids_exactly
 test_safety_guard_never_touches_the_callers_own_session
