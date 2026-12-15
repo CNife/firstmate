@@ -1953,3 +1953,20 @@ test_crewmate_scaffolds_open_with_status_then_work
 test_status_first_opening_is_off_by_default
 test_repository_positional_is_scout_optional_and_ship_required
 test_missing_task_id_is_refused
+
+test_push_to_main_brief_scaffolds() {
+  local home brief out rc
+  home="$TMP_ROOT/ptm-brief-home"
+  mkdir -p "$home/data"
+  out=$(FM_HOME="$home" "$ROOT/bin/fm-brief.sh" brief-ptm some-proj --mode push-to-main 2>&1); rc=$?
+  expect_code 0 "$rc" "fm-brief.sh --mode push-to-main should scaffold (got: $out)"
+  brief="$home/data/brief-ptm/brief.md"
+  assert_present "$brief" "push-to-main brief was not scaffolded"
+  grep -qx 'Delivery contract: mode=push-to-main' "$brief" \
+    || fail "push-to-main brief did not record its mode contract line"
+  assert_grep 'git push origin HEAD:main' "$brief" "push-to-main brief lacks the push instruction"
+  assert_no_grep 'open a PR with' "$brief" "push-to-main brief leaked a PR-opening instruction"
+  pass "fm-brief.sh: push-to-main brief scaffolds with a push DoD and no PR instruction"
+}
+
+test_push_to_main_brief_scaffolds
