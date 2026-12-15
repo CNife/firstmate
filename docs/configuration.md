@@ -718,6 +718,16 @@ Only metadata-routed task selectors carry secondmate-marker and Codex-harness co
 These rules are the single owner of the task-selector vocabulary.
 Backend guides and other documents refer here instead of restating the resolution order.
 
+### Deployment follow-up gate
+
+Every ship task's Definition of done asks the worker to write a task report at `data/<id>/report.md` with a `## 部署状态` section whose first non-empty line is `未部署`, `待运维`, or `已实测` - or `不适用（纯代码内部/文档交付）` for a pure code-internal or documentation delivery - plus a `## 部署阶段` section with the target environment, external or operations actions, and pre-change and post-change acceptance commands when deployment applies.
+`bin/fm-dod-lib.sh` owns that rendered contract and the status grammar; `bin/fm-brief.sh` and `bin/fm-promote.sh` both render it.
+
+Before cleaning up a ship task, `bin/fm-teardown.sh` reads the `部署状态` section or a `deploy_status=` value on the task record and refuses when the status is still pending (`未部署`, `待运维`, `未实测`, `待部署`, `待上机`, or `未验证`) or unrecognized and no deployment acceptance follow-up is linked.
+Link the follow-up task through `deploy_followup=` on the task record or by rerunning teardown with `--deploy-followup <task-id>`, which records the link before cleanup.
+The refusal prints the follow-up creation command through `bin/fm-tasks-axi.sh add`.
+A verified or not-applicable status passes, a report with no deployment-status section stays compatible, and `--deploy-internal` (or `--force`) is the explicit escape hatch for a pure internal delivery.
+
 ### Teardown identity checks
 
 `fm-teardown.sh <id>` takes a task id directly and validates the complete metadata-only endpoint identity before any runtime dispatch or cleanup mutation.
