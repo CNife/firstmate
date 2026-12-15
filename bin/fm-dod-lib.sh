@@ -6,6 +6,12 @@
 # receives. Both paths must hand the worker the same contract: a promoted
 # no-mistakes worker that never received the ask-user escalation rule or the
 # `--yes` ban is the exact delivery hole this single owner exists to close.
+# The same block appends the deployment-status report contract every ship mode
+# shares: the worker records 部署状态 (未部署, 待运维, 已实测, or a pure internal
+# 不适用 marker) and, when applicable, the 部署阶段 facts in data/<id>/report.md.
+# This file also owns the grammar that bin/fm-teardown.sh reads from that report
+# and from a task record's deploy_status=, so brief, promotion, and archive gate
+# cannot drift apart.
 # fm_dod_block <no-mistakes|direct-PR|local-only|push-to-main> <task-id> [branch] [<forge>]
 # prints the block on stdout with no trailing blank line. The caller validates the
 # mode; an unknown mode is refused rather than silently rendered as the pipeline
@@ -43,6 +49,8 @@
 # names only the plain `Closes #<n>` line the worker writes into the PR body it
 # owns. Empty renders nothing, so a brief without one is unchanged.
 # fm_closes_valid refuses it outside a no-mistakes ship on no forge binding.
+# The optional ninth argument is the home's data directory for the rendered
+# report path, defaulting to `data` when a caller supplies none.
 # Callers of the gate are bin/fm-crew-state.sh (current-state done),
 # bin/fm-pr-check.sh (PR registration), and bin/fm-inactive-reconcile.sh
 # (secondmate ledger-first publish of a child done). A ship `done:` is not
@@ -591,8 +599,116 @@ If you deliberately keep the PR a draft, append \`paused [at=<epoch>]: {why the 
 EOF
 }
 
-fm_dod_block() {  # <mode> <task-id> [branch] [<forge>] [<base>] [<consent>] [<pr>] [<closes>]
-  local mode=$1 id=$2 forge=${4:-none} base=${5:-} consent=${6:-} pr=${7:-auto} closes=${8:-}
+fm_dod_deploy_normalize_status_line() {  # <line>
+  printf '%s\n' "$1" | sed -E \
+    -e 's/\r$//' \
+    -e 's/[`*_]//g' \
+    -e 's/^[[:space:]]+//' \
+    -e 's/^[-+][[:space:]]+//' \
+    -e 's/^部署状态[[:space:]]*[:：][[:space:]]*//' \
+    -e 's/^状态[[:space:]]*[:：][[:space:]]*//' \
+    -e 's/[[:space:]]+$//'
+}
+
+# Print verified, internal, pending, or unknown for a normalized deployment
+# status value. Prefix matching keeps a slash list such as
+# `未部署/待运维/已实测` pending instead of reading the last option as written.
+fm_dod_deploy_status_classify() {  # <status-line>
+  local line
+  line=$(fm_dod_deploy_normalize_status_line "${1:-}")
+  case "$line" in
+    已实测*) printf 'verified\n' ;;
+    不适用*|无需部署*|纯代码内部*|纯内部*|仅文档*|文档交付*) printf 'internal\n' ;;
+    未部署*|待运维*|未实测*|待部署*|待上机*|未验证*) printf 'pending\n' ;;
+    *) printf 'unknown\n' ;;
+  esac
+}
+
+# Print the first status value found in a task report's 部署状态 section or
+# inline `部署状态: ...` line, without its list or key prefix. Fenced blocks are
+# ignored, and a heading-only section takes its first non-empty body line. Print
+# nothing when the report is absent or carries no such section.
+fm_dod_deploy_status_line_from_report() {  # <report-file>
+  local report=$1 line trimmed heading rest rest_clean candidate fence='' in_section=0
+  [ -f "$report" ] && [ -r "$report" ] || return 0
+  while IFS= read -r line || [ -n "$line" ]; do
+    trimmed=$line
+    trimmed=${trimmed%$'\r'}
+    trimmed=${trimmed#"${trimmed%%[![:space:]]*}"}
+    trimmed=${trimmed%"${trimmed##*[![:space:]]}"}
+    case "$trimmed" in
+      '```'*|'~~~'*)
+        if [ -n "$fence" ]; then
+          fence=
+        else
+          fence=${trimmed:0:3}
+        fi
+        continue ;;
+    esac
+    [ -z "$fence" ] || continue
+    if [ "$in_section" = 1 ]; then
+      [ -n "$trimmed" ] || continue
+      case "$trimmed" in
+        '#'*) in_section=0 ;;
+        *)
+          printf '%s\n' "$trimmed"
+          return 0 ;;
+      esac
+    fi
+    [ -n "$trimmed" ] || continue
+    case "$trimmed" in
+      '#'*)
+        case "$trimmed" in
+          *部署状态*) ;;
+          *) continue ;;
+        esac
+        heading=$trimmed
+        while [ "${heading#\#}" != "$heading" ]; do heading=${heading#\#}; done
+        heading=${heading#"${heading%%[![:space:]]*}"}
+        rest=${heading#*部署状态}
+        if [ -n "$rest" ]; then
+          case "$rest" in
+            *[:：]*) rest=${rest#*[:：]} ;;
+          esac
+          rest_clean=$(fm_dod_deploy_normalize_status_line "$rest")
+          if [ -n "$rest_clean" ] && [ "$(fm_dod_deploy_status_classify "$rest_clean")" != unknown ]; then
+            printf '%s\n' "$rest_clean"
+            return 0
+          fi
+        fi
+        in_section=1
+        continue ;;
+    esac
+    case "$trimmed" in
+      *部署状态*[:：]*)
+        candidate=$(fm_dod_deploy_normalize_status_line "$trimmed")
+        if [ -n "$candidate" ] && [ "$(fm_dod_deploy_status_classify "$candidate")" != unknown ]; then
+          printf '%s\n' "$candidate"
+          return 0
+        fi
+        ;;
+    esac
+  done < "$report"
+  return 0
+}
+
+# Print the deployment-status and task-report contract shared by every ship
+# Definition of done. Pure code-internal or documentation deliveries use the
+# explicit 不适用 marker instead of inventing a deployment phase.
+fm_dod_deployment_report_block() {  # <task-id> [<data-dir>]
+  local id=$1 data=${2:-data}
+  cat <<EOF
+
+# Deployment status and task report
+Before reporting done, write your task report to \`$data/$id/report.md\` (or update it if it already exists) with a \`## 部署状态\` section whose first non-empty line is exactly one of \`未部署\`, \`待运维\`, or \`已实测\`; a pure code-internal or documentation delivery that needs no deployment instead marks it \`不适用（纯代码内部/文档交付）\`.
+If this deliverable needs deployment, mounting, data placement, or runtime configuration changes, include a \`## 部署阶段\` section that states the target environment, the actions that require external or operations execution, the pre-change acceptance command with its expected result, and the post-change acceptance command with its expected result.
+Mark \`已实测\` only after the deployment ran and the post-change acceptance command passed with its observed output recorded in the report; a merge or a green CI result alone is never \`已实测\`.
+When the status is \`未部署\` or \`待运维\`, firstmate creates and links a Queued deployment acceptance task; \`bin/fm-teardown.sh\` refuses to archive this task while that status has no linked deployment follow-up, so a merge alone is not landing.
+EOF
+}
+
+fm_dod_block() {  # <mode> <task-id> [branch] [<forge>] [<base>] [<consent>] [<pr>] [<closes>] [<data-dir>]
+  local mode=$1 id=$2 forge=${4:-none} base=${5:-} consent=${6:-} pr=${7:-auto} closes=${8:-} data=${9:-data}
   local branch=${3:-fm/$id} pr_base='' nm_base='' nm_closes='' nm_closes_manual='' contract_closes='' base_q contract_forge='' contract_consent='' forge_cli=gh-axi draft_check adapter
   # shellcheck disable=SC2016  # literal backticks in rendered prose must stay unexpanded
   local lo_track='Keep your branch a clean fast-forward onto the current default branch - if `main` has advanced, rebase onto it so the eventual merge stays a fast-forward.'
@@ -756,6 +872,7 @@ EOF
         [ -z "$nm_base" ] || nm_base="This task's base branch is \`$base\`, not the repository default: pass \`--base-branch $base_q\` on every \`no-mistakes axi run\` that starts a run, so the pipeline rebases onto that branch, and open the PR against it with \`--base $base_q\`.
 "
         fm_dod_manual_pr_block "$branch" "$forge_cli" "$draft_check" "$contract_forge$contract_consent$contract_closes" "$nm_base$nm_closes_manual" "$pr_base"
+        fm_dod_deployment_report_block "$id" "$data"
         return
       fi
       cat <<EOF
@@ -782,6 +899,7 @@ EOF
       echo "error: fm_dod_block: unknown delivery mode '$mode'" >&2
       return 1 ;;
   esac
+  fm_dod_deployment_report_block "$id" "$data"
 }
 
 # 0 when <sha> is contained in a ref under <namespace> in <repo>, ignoring

@@ -914,6 +914,89 @@ test_local_only_merged_to_local_main_allows() {
   pass "local-only worktree with work merged into local main is torn down (no regression)"
 }
 
+write_ship_report() {
+  local case_dir=$1 status=$2
+  mkdir -p "$case_dir/data/task-x1"
+  printf '# Task report\n\n## 部署状态\n%s\n' "$status" > "$case_dir/data/task-x1/report.md"
+}
+
+prepare_landed_ship_case() {
+  local case_dir wt_head
+  case_dir=$(make_case "$1")
+  write_meta "$case_dir" local-only ship
+  wt_commit "$case_dir" "deploy gate work"
+  wt_head=$(git -C "$case_dir/wt" rev-parse HEAD)
+  git -C "$case_dir/project" update-ref refs/heads/main "$wt_head"
+  printf '%s\n' "$case_dir"
+}
+
+test_ship_pending_deploy_status_requires_follow_up() {
+  local case_dir rc
+  case_dir=$(prepare_landed_ship_case deploy-pending)
+  write_ship_report "$case_dir" '待运维（等待运维挂载）'
+  rc=0
+  run_teardown "$case_dir" > "$case_dir/first.stdout" 2> "$case_dir/first.stderr" || rc=$?
+  expect_code 1 "$rc" "deploy-pending: a pending deployment status without a linked follow-up must refuse"
+  assert_grep "REFUSED: task task-x1's deployment status is '待运维" "$case_dir/first.stderr" \
+    "deploy-pending: refusal did not report the pending deployment status"
+  assert_grep "--deploy-followup" "$case_dir/first.stderr" \
+    "deploy-pending: refusal did not explain how to link the deployment follow-up"
+  assert_present "$case_dir/state/task-x1.meta" "deploy-pending: refusal removed the task record"
+  rc=0
+  run_teardown "$case_dir" --deploy-followup deploy-follow-1 > "$case_dir/second.stdout" 2> "$case_dir/second.stderr" || rc=$?
+  expect_code 0 "$rc" "deploy-pending: an explicit --deploy-followup link must allow cleanup"
+  assert_absent "$case_dir/state/task-x1.meta" "deploy-pending: linked cleanup left the task record behind"
+  pass "ship teardown refuses a pending deployment status until a deployment follow-up is linked"
+}
+
+test_ship_deploy_gate_allows_verified_internal_and_linked_statuses() {
+  local case_dir rc
+  case_dir=$(prepare_landed_ship_case deploy-verified)
+  write_ship_report "$case_dir" '已实测（验收命令输出见报告）'
+  rc=0
+  run_teardown "$case_dir" > "$case_dir/stdout" 2> "$case_dir/stderr" || rc=$?
+  expect_code 0 "$rc" "deploy-verified: 已实测 must allow cleanup"
+
+  case_dir=$(prepare_landed_ship_case deploy-internal)
+  write_ship_report "$case_dir" '不适用（纯代码内部/文档交付）'
+  rc=0
+  run_teardown "$case_dir" > "$case_dir/stdout" 2> "$case_dir/stderr" || rc=$?
+  expect_code 0 "$rc" "deploy-internal: the pure-internal status marker must allow cleanup"
+
+  case_dir=$(prepare_landed_ship_case deploy-prelinked)
+  write_ship_report "$case_dir" '未实测'
+  printf 'deploy_followup=deploy-follow-2\n' >> "$case_dir/state/task-x1.meta"
+  rc=0
+  run_teardown "$case_dir" > "$case_dir/stdout" 2> "$case_dir/stderr" || rc=$?
+  expect_code 0 "$rc" "deploy-prelinked: a recorded deploy_followup= must allow cleanup"
+
+  case_dir=$(prepare_landed_ship_case deploy-escape)
+  write_ship_report "$case_dir" '部署状态：未部署'
+  rc=0
+  run_teardown "$case_dir" --deploy-internal > "$case_dir/stdout" 2> "$case_dir/stderr" || rc=$?
+  expect_code 0 "$rc" "deploy-escape: --deploy-internal must bypass a pending status"
+
+  case_dir=$(prepare_landed_ship_case deploy-meta-status)
+  printf 'deploy_status=待运维\n' >> "$case_dir/state/task-x1.meta"
+  rc=0
+  run_teardown "$case_dir" > "$case_dir/first.stdout" 2> "$case_dir/first.stderr" || rc=$?
+  expect_code 1 "$rc" "deploy-meta-status: a pending task-record status must refuse without a follow-up"
+  assert_grep "task record deploy_status" "$case_dir/first.stderr" \
+    "deploy-meta-status: refusal did not name the task-record status source"
+  rc=0
+  run_teardown "$case_dir" --deploy-followup=deploy-follow-3 > "$case_dir/second.stdout" 2> "$case_dir/second.stderr" || rc=$?
+  expect_code 0 "$rc" "deploy-meta-status: an equals-form follow-up link must allow cleanup"
+
+  case_dir=$(prepare_landed_ship_case deploy-unknown)
+  write_ship_report "$case_dir" '进行中'
+  rc=0
+  run_teardown "$case_dir" > "$case_dir/stdout" 2> "$case_dir/stderr" || rc=$?
+  expect_code 1 "$rc" "deploy-unknown: an unrecognized deployment status must refuse"
+  assert_grep "unrecognized deployment status" "$case_dir/stderr" \
+    "deploy-unknown: refusal did not name the unrecognized status"
+  pass "ship deploy gate allows verified, internal, pre-linked, and escaped statuses and rejects unknown ones"
+}
+
 # A local-only task that recorded a base branch is judged landed against that
 # local branch - the one bin/fm-merge-local.sh fast-forwarded - never against
 # the default branch the clone's origin/HEAD record names, and a recorded base
@@ -6781,6 +6864,8 @@ test_teardown_closes_a_gitlab_task_with_its_merge_request_url_as_a_note
 test_teardown_manual_backend_leaves_the_backlog_to_the_operator
 test_local_only_truly_unpushed_refuses
 test_local_only_merged_to_local_main_allows
+test_ship_pending_deploy_status_requires_follow_up
+test_ship_deploy_gate_allows_verified_internal_and_linked_statuses
 test_local_only_landed_check_uses_recorded_base_branch
 test_teardown_leaves_the_merge_cleanup_request_to_its_cleanup
 test_landed_on_other_origin_branch_with_stale_refs_allows
