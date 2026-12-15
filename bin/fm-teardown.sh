@@ -91,6 +91,17 @@
 # declared scratch and the report at data/<task-id>/report.md is the work
 # product. Teardown proceeds only once the report exists and the shared
 # unresolved-decision completion gate verifies its captain-held inventory.
+# Deployment-acceptance gate for ship tasks: before cleanup, the task report's
+# 部署状态 section (data/<id>/report.md) - or a deploy_status= value on the
+# task record - is read through bin/fm-dod-lib.sh's shared grammar. A status
+# that is still not landed (未部署, 待运维, 未实测, 待部署, 待上机, 未验证) or
+# that is unrecognized refuses cleanup until a deployment acceptance follow-up
+# is linked through deploy_followup= on the task record or --deploy-followup
+# <task-id>, and the refusal prints how to create and link that task. 已实测
+# and a pure internal/documentation marker (不适用...) pass, as does a report
+# with no deployment-status section for compatibility. --deploy-internal
+# explicitly bypasses the gate for a pure internal delivery, and --force keeps
+# its existing discard authority.
 # A scratch copy (kind=scout) and a --force run discard untracked content.
 # Treehouse's return resets with `git clean -fd`, which never deletes a nested
 # git repository, so the pool slot stays dirty and later checkouts skip it.
@@ -212,11 +223,17 @@
 # leased home releases its durable treehouse lease so the pool slot is freed,
 # never left leased forever. If the treehouse return fails, teardown leaves the
 # leased home and state in place instead of hiding a still-held lease.
-# Usage: fm-teardown.sh <task-id> [--force] [--legacy-record]
+# Usage: fm-teardown.sh <task-id> [--force] [--legacy-record] [--deploy-followup <task-id>] [--deploy-internal]
 #   --force skips ordinary-task dirty and landed-work checks, skips scout report
 #   checks and closes the scout as discarded with no report recorded, and
 #   discards secondmate child work for kind=secondmate. Only use it when the
 #   captain has explicitly said to discard the work.
+#   --deploy-followup <task-id> links the deployment acceptance follow-up task
+#   that owns a still-pending deployment status, recording deploy_followup= on
+#   the task record and allowing cleanup. The link can also already be recorded
+#   as deploy_followup= on the task record.
+#   --deploy-internal is the explicit escape hatch for a pure code-internal or
+#   documentation delivery whose deployment status is pending or unstated.
 #   --legacy-record accepts a task record that predates the spawn_gen field:
 #   teardown then proceeds only when the recorded endpoint is confirmed dead or
 #   agent-less (bin/fm-backend.sh's recovery-grade classifier), and without
@@ -546,11 +563,31 @@ ID=$1
 TEARDOWN_LOST_SLOT_EXIT=4
 FORCE=
 LEGACY_RECORD_GIVEN=0
+DEPLOY_FOLLOWUP=
+DEPLOY_FOLLOWUP_SET=0
+DEPLOY_FOLLOWUP_WAIT=0
+DEPLOY_INTERNAL=0
 shift
 while [ "$#" -gt 0 ]; do
+  if [ "$DEPLOY_FOLLOWUP_WAIT" = 1 ]; then
+    case "$1" in
+      --*) echo "error: invalid teardown request" >&2; exit 2 ;;
+    esac
+    DEPLOY_FOLLOWUP=$1
+    DEPLOY_FOLLOWUP_SET=1
+    DEPLOY_FOLLOWUP_WAIT=0
+    shift
+    continue
+  fi
   case "$1" in
     --force) FORCE=--force ;;
     --legacy-record) LEGACY_RECORD_GIVEN=1 ;;
+    --deploy-internal) DEPLOY_INTERNAL=1 ;;
+    --deploy-followup) DEPLOY_FOLLOWUP_WAIT=1 ;;
+    --deploy-followup=*)
+      DEPLOY_FOLLOWUP=${1#--deploy-followup=}
+      DEPLOY_FOLLOWUP_SET=1
+      ;;
     *)
       echo "error: invalid teardown request" >&2
       exit 2
@@ -558,6 +595,13 @@ while [ "$#" -gt 0 ]; do
   esac
   shift
 done
+if [ "$DEPLOY_FOLLOWUP_WAIT" = 1 ] \
+   || { [ "$DEPLOY_FOLLOWUP_SET" = 1 ] \
+        && { [ -z "$DEPLOY_FOLLOWUP" ] || [ "$DEPLOY_FOLLOWUP" = "$ID" ] \
+             || ! fm_task_id_path_safe "$DEPLOY_FOLLOWUP"; }; }; then
+  echo "error: invalid teardown request" >&2
+  exit 2
+fi
 fm_backlog_directory_present "$STATE" "state directory" || {
   echo "error: teardown refused: $FM_BACKLOG_TRANSITION_ERROR" >&2
   exit 1
@@ -2321,6 +2365,53 @@ validate_worktree_teardown_safety() {
   fi
 }
 
+# Gate archive on a ship task's deployment status (header). The report grammar
+# and the pending/verified/internal classification stay owned by
+# bin/fm-dod-lib.sh so the brief and this gate cannot drift apart.
+teardown_deploy_gate() {
+  local report="$DATA/$ID/report.md" meta_status status_line status source followup recorded
+  [ "$DEPLOY_INTERNAL" = 1 ] && return 0
+  meta_status=$(fm_dod_meta_value "$META" deploy_status)
+  if [ -n "$meta_status" ]; then
+    status_line=$meta_status
+    source="task record deploy_status"
+  elif [ -f "$report" ] && [ ! -L "$report" ] && [ -r "$report" ]; then
+    status_line=$(fm_dod_deploy_status_line_from_report "$report")
+    source="report $report"
+  else
+    return 0
+  fi
+  [ -n "$status_line" ] || return 0
+  status=$(fm_dod_deploy_status_classify "$status_line")
+  case "$status" in
+    verified|internal) return 0 ;;
+    unknown)
+      echo "REFUSED: task $ID has an unrecognized deployment status in $source: $status_line" >&2
+      echo "Use one of 未部署, 待运维, 已实测, or 不适用（纯代码内部/文档交付） in the 部署状态 section, then rerun teardown." >&2
+      echo "For a pure code-internal or documentation delivery, pass --deploy-internal." >&2
+      return 1 ;;
+  esac
+  followup=$(fm_dod_meta_value "$META" deploy_followup)
+  if [ "$DEPLOY_FOLLOWUP_SET" = 1 ]; then
+    followup=$DEPLOY_FOLLOWUP
+    recorded=$(fm_dod_meta_value "$META" deploy_followup)
+    if [ "$recorded" != "$followup" ]; then
+      if ! printf 'deploy_followup=%s\n' "$followup" >> "$META"; then
+        echo "REFUSED: could not record deploy_followup=$followup on task $ID; nothing was changed" >&2
+        return 1
+      fi
+    fi
+    return 0
+  fi
+  if [ -n "$followup" ]; then
+    return 0
+  fi
+  echo "REFUSED: task $ID's deployment status is '$status_line' ($source), and no deployment acceptance follow-up task is linked." >&2
+  echo "Create a Queued deployment acceptance task (for example: bin/fm-tasks-axi.sh add <followup-id> '<title>' --kind scout) and link it on the next teardown run with --deploy-followup <followup-id> (or record deploy_followup=<followup-id> on the task record)." >&2
+  echo "If this is a pure code-internal or documentation delivery, set 部署状态 to 不适用（纯代码内部/文档交付） in $report or pass --deploy-internal." >&2
+  return 1
+}
+
 # Fix 1 (see script header): does the active-or-most-recent no-mistakes run in
 # worktree $1 belong to THIS task, and is it parked at a gate awaiting an agent
 # that is about to be removed? Prints nothing; returns 0 only on a genuine
@@ -3825,6 +3916,10 @@ if [ "$KIND" = scout ] && [ "$FORCE" != "--force" ]; then
     echo "Inventory its report and any visual review through bin/fm-captain-hold.sh before teardown." >&2
     exit 1
   fi
+fi
+
+if [ "$KIND" = ship ] && [ "$FORCE" != "--force" ]; then
+  teardown_deploy_gate || exit 1
 fi
 
 # A public commitment is not kept until its final reply lands in the ORIGINAL
