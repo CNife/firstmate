@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Resolve a project's REGISTERED delivery posture from the data/projects.md registry.
 # Default usage prints two words to stdout: "<mode> <yolo>" where mode is one of
-# no-mistakes|direct-PR|local-only and yolo is on|off.
+# no-mistakes|direct-PR|local-only|push-to-main and yolo is on|off.
 # --branch-prefix instead prints one value: the project's registered ship-branch
 # prefix, "fm/" when the project registers none, is unregistered, or the registry
 # is absent, so every existing installation keeps its current "fm/<task-id>"
@@ -18,8 +18,8 @@
 # explicitly to bin/fm-brief.sh, bin/fm-spawn.sh, and bin/fm-promote.sh (AGENTS.md
 # section 7; bin/fm-brief.sh's own header owns the --branch-prefix flag it accepts).
 # The consumers are bin/fm-fleet-sync.sh (skip local-only clones),
-# bin/fm-home-seed.sh and bin/fm-remote-home-seed.sh (refuse local-only seeding,
-# run no-mistakes init), bin/fm-spawn.sh's advisory registry-deviation notice,
+# bin/fm-home-seed.sh and bin/fm-remote-home-seed.sh (refuse local-only and
+# push-to-main seeding, run no-mistakes init), bin/fm-spawn.sh's advisory registry-deviation notice,
 # and --forge for bin/fm-spawn.sh's forge agreement and yolo refusal and for
 # bin/fm-promote.sh, which takes the forge binding from here because it is a
 # project fact rather than a task choice. --pr is read the same way by
@@ -51,6 +51,8 @@
 #                          Mechanical output maps it to its most rigorous leg,
 #                          no-mistakes, so sync, seeding, and init treat such a
 #                          project as the remote-backed pipeline project it is.
+#   push-to-main          commit on branch, push HEAD straight to origin's
+#                          default branch, no PR/pipeline/merge (yolo inactive)
 # yolo (orthogonal) = merge authority only: when on, firstmate merges green,
 #   in-scope work itself (AGENTS.md section 7).
 # branch=<prefix> (orthogonal) = overrides the "fm/" ship-branch prefix so a
@@ -247,7 +249,7 @@ EOF
 forge=${rest_forge:-none}
 pr=${rest_pr:-auto}
 case "$mode" in
-  no-mistakes|direct-PR|local-only|no-mistakes-prod-only) ;;
+  no-mistakes|direct-PR|local-only|push-to-main|no-mistakes-prod-only) ;;
   *) echo "warn: unknown mode \"$mode\" for $NAME; defaulting to no-mistakes off" >&2; mode=no-mistakes; yolo=off; branch=fm/ ;;
 esac
 case "$yolo" in on|off) ;; *) yolo=off ;; esac
@@ -265,8 +267,8 @@ case "$forge" in
     echo "refused: unknown forge \"${forge#forge=}\" registered for $NAME in $REG; the accepted values are forge=gerrit, forge=forgejo, and forge=external, or no forge token at all for a forge whose pull requests no-mistakes already drives; correct the registry entry" >&2
     exit 3 ;;
 esac
-if [ "$forge" != none ] && [ "$mode" = local-only ]; then
-  echo "refused: $NAME is registered local-only with forge=$forge in $REG; local-only publishes nothing, so a forge has no meaning there, and its landing would fast-forward local main with content the review server has never seen; register no-mistakes or direct-PR to publish through the forge, or drop the forge token to keep the project local" >&2
+if [ "$forge" != none ] && { [ "$mode" = local-only ] || [ "$mode" = push-to-main ]; }; then
+  echo "refused: $NAME is registered $mode with forge=$forge in $REG; $mode publishes straight to its own target, so a forge has no meaning there; register no-mistakes or direct-PR to publish through the forge, or drop the forge token" >&2
   exit 3
 fi
 if [ "$WANT_FORGE" -eq 1 ]; then
@@ -287,7 +289,7 @@ if [ "$pr" = manual ]; then
   case "$mode" in
     no-mistakes|no-mistakes-prod-only) ;;
     *)
-      echo "refused: $NAME is registered $mode with pr=manual in $REG; only a no-mistakes ship takes it, because direct-PR already leaves the PR text to the worker and local-only opens no PR; register no-mistakes, or drop the pr token" >&2
+      echo "refused: $NAME is registered $mode with pr=manual in $REG; only a no-mistakes ship takes it, because direct-PR and push-to-main leave the delivery text to the worker and local-only opens no PR; register no-mistakes, or drop the pr token" >&2
       exit 3 ;;
   esac
   if [ "$forge" != none ]; then
@@ -298,6 +300,10 @@ fi
 if [ "$WANT_PR" -eq 1 ]; then
   echo "$pr"
   exit 0
+fi
+if [ "$mode" = push-to-main ] && [ "$yolo" = on ]; then
+  echo "refused: +yolo is registered for $NAME but yolo is inactive for push-to-main, so this reports yolo=off: the push is the landing and there is no merge authority step" >&2
+  yolo=off
 fi
 if [ "$forge" = gerrit ] && [ "$yolo" = on ]; then
   echo "refused: +yolo is registered for $NAME but yolo is inactive for forge=gerrit, so this reports yolo=off: a Gerrit Code-Review+2 is a positive attributed claim that a named human approved, and firstmate must not manufacture one (captain's decision 2026-09-15)" >&2

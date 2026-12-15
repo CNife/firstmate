@@ -636,7 +636,7 @@ fm_pr_check_ready_line_waits_for_green() {
   local note
   [ -e "${FM_CONFIG_OVERRIDE:-$FM_HOME/config}/ready-after-green" ] || return 1
   case "$PROVIDER:$PR_MODE" in
-    gerrit:*|*:direct-PR|*:local-only) return 1 ;;
+    gerrit:*|*:direct-PR|*:local-only|*:push-to-main) return 1 ;;
   esac
   note=$(grep -E '^done( \[at=[^]]*\])?: ' "$STATE/$ID.status" 2>/dev/null | tail -1 | sed -E 's/^done( \[at=[^]]*\])?: //' || true)
   fm_dod_note_reports_ci_ready "$note" || return 0

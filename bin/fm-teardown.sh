@@ -1872,6 +1872,8 @@ backlog_done_args() {
     *)
       if [ "$MODE" = local-only ]; then
         BACKLOG_DONE_ARGS=(--note "local main")
+      elif [ "$MODE" = push-to-main ]; then
+        BACKLOG_DONE_ARGS=(--note "pushed to main")
       elif [ -n "$PR_URL" ]; then
         BACKLOG_DONE_ARGS=(--pr "$PR_URL")
       fi

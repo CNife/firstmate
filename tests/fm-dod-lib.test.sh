@@ -856,6 +856,51 @@ test_external_dod_renders_the_adapter
 test_external_review_done_without_backup_is_accepted_on_the_url
 test_external_review_done_with_backup_needs_the_copy
 
+test_push_to_main_contract() {
+  local dod rule reason rc repo wt sha
+  dod=$(fm_dod_block push-to-main ptm-task fm/ptm-task) || fail "push-to-main DoD did not render"
+  assert_contains "$dod" "Delivery contract: mode=push-to-main" "push-to-main DoD lacks its contract line"
+  assert_contains "$dod" "git push origin HEAD:main" "push-to-main DoD lacks the push command"
+  case "$dod" in
+    *"open a PR with"*) fail "push-to-main DoD still asks the worker to open a PR" ;;
+  esac
+  case "$dod" in
+    *"/no-mistakes"*) ;;
+    *) fail "push-to-main DoD must name /no-mistakes as forbidden" ;;
+  esac
+  rule=$(fm_ship_rule_one push-to-main ptm-task fm/ptm-task) || fail "push-to-main rule one did not render"
+  assert_contains "$rule" "Push only to origin's default branch" "push-to-main rule one lacks its push guard"
+  fm_dod_should_gate_ship_done ship push-to-main 'done: pushed abc1234 to main' \
+    || fail "a push-to-main done must be gated"
+  reason=$(fm_dod_block push-to-main ptm-task fm/ptm-task none release 2>&1) && fail "a base branch was accepted on push-to-main"
+  assert_contains "$reason" "--base-branch is not supported on mode=push-to-main" "the base-branch refusal did not say why"
+  reason=$(fm_dod_block push-to-main ptm-task fm/ptm-task none '' '' manual 2>&1) && fail "pr=manual was accepted on push-to-main"
+  assert_contains "$reason" "pr=manual ships mode=no-mistakes only" "the pr=manual refusal did not say why"
+  reason=$(fm_forge_valid_for_mode gerrit push-to-main test 2>&1) && fail "a forge was accepted on push-to-main"
+  assert_contains "$reason" "forge=gerrit cannot ship mode=push-to-main" "the forge refusal did not name the mode"
+
+  fm_mode_publishes push-to-main || fail "push-to-main must be treated as a publishing mode"
+
+  repo="$TMP_ROOT/ptm-repo"
+  wt="$TMP_ROOT/ptm-wt"
+  fm_git_worktree "$repo" "$wt" fm/ptm
+  git -C "$wt" commit -q --allow-empty -m 'land on main'
+  sha=$(git -C "$wt" rev-parse HEAD)
+  reason=$(accept_done ship push-to-main "$wt" "$repo" "done [at=1]: pushed $sha to main")
+  rc=$?
+  [ "$rc" -eq 1 ] || fail "push-to-main done was accepted before the commit reached origin/main"
+  assert_contains "$reason" "not on origin's default branch" "the push-to-main refusal did not say the head was missing from main"
+  git -C "$wt" update-ref refs/remotes/origin/feature "$sha"
+  reason=$(accept_done ship push-to-main "$wt" "$repo" "done [at=1]: pushed $sha to main")
+  rc=$?
+  [ "$rc" -eq 1 ] || fail "push-to-main done was accepted when the head was only on another remote branch"
+  git -C "$wt" update-ref refs/remotes/origin/main "$sha"
+  accept_done ship push-to-main "$wt" "$repo" "done [at=1]: pushed $sha to main" \
+    || fail "push-to-main done was refused once HEAD was on origin/main"
+  pass "push-to-main: DoD forbids PR/pipeline, publishes, refuses forge/base/pr, and accepts done only on origin/main"
+}
+
+test_push_to_main_contract
 test_worker_role_names_skill_and_fallback_file
 
 echo "all fm-dod-lib tests passed"
