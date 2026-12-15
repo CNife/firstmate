@@ -1906,9 +1906,40 @@ test_crewmate_scaffolds_forbid_pool_administration() {
   pass "fm-brief.sh: every crewmate scaffold forbids administering the shared worktree pool"
 }
 
+test_ship_deployment_report_contract() {
+  local home id mode brief status
+  home="$TMP_ROOT/deploy-contract-home"
+  mkdir -p "$home/data"
+  for id_mode in "deploy-nm:no-mistakes" "deploy-direct:direct-PR" "deploy-local:local-only" "deploy-ptm:push-to-main"; do
+    id=${id_mode%%:*}
+    mode=${id_mode##*:}
+    FM_HOME="$home" "$ROOT/bin/fm-brief.sh" "$id" some-proj --mode "$mode" >/dev/null 2>&1; status=$?
+    expect_code 0 "$status" "deploy contract: $mode brief must scaffold"
+    brief="$home/data/$id/brief.md"
+    assert_grep "# Deployment status and task report" "$brief" "$mode brief lost its deployment report contract"
+    assert_grep "$home/data/$id/report.md" "$brief" "$mode brief did not name its task report path"
+    assert_grep "## 部署状态" "$brief" "$mode brief lost the fixed 部署状态 section"
+    assert_grep "未部署" "$brief" "$mode brief lost the 未部署 status"
+    assert_grep "待运维" "$brief" "$mode brief lost the 待运维 status"
+    assert_grep "已实测" "$brief" "$mode brief lost the 已实测 status"
+    assert_grep "不适用（纯代码内部/文档交付）" "$brief" "$mode brief lost the pure-internal status marker"
+    assert_grep "## 部署阶段" "$brief" "$mode brief lost the 部署阶段 section"
+    assert_grep "target environment" "$brief" "$mode brief lost the target-environment requirement"
+    assert_grep "external or operations execution" "$brief" "$mode brief lost the external/operations-actions requirement"
+    assert_grep "pre-change acceptance command" "$brief" "$mode brief lost the pre-change acceptance requirement"
+    assert_grep "post-change acceptance command" "$brief" "$mode brief lost the post-change acceptance requirement"
+  done
+  FM_HOME="$home" "$ROOT/bin/fm-brief.sh" deploy-scout some-proj --scout >/dev/null 2>&1 \
+    || fail "deploy contract: scout brief must scaffold"
+  assert_no_grep "# Deployment status and task report" "$home/data/deploy-scout/brief.md" \
+    "scout brief received the ship-only deployment report contract"
+  pass "fm-brief.sh: every ship Definition of done carries the deployment report contract; scouts stay unchanged"
+}
+
 test_script_parses
 test_no_heredoc_in_command_substitution
 test_help_includes_entire_header
+test_ship_deployment_report_contract
 test_ship_modes_generate_clean_briefs
 test_forge_selection_renders_correct_cli
 test_forge_external_renders_the_review_rail
