@@ -40,6 +40,10 @@ cat > "$DATA/projects.md" <<'EOF'
 - hand-forgejo [no-mistakes forge=forgejo pr=manual] - a bound forge (added 2026-01-01)
 - hand-empty [no-mistakes pr=] - an empty value (added 2026-01-01)
 - hand-auto [no-mistakes pr=auto] - auto is the absence of the token, not a value (added 2026-01-01)
+- push-main [push-to-main] - worker pushes HEAD straight to main (added 2026-01-01)
+- push-main-yolo [push-to-main +yolo] - yolo is inactive on push-to-main (added 2026-01-01)
+- push-main-forge [push-to-main forge=forgejo] - a forge is refused (added 2026-01-01)
+- push-main-pr [push-to-main pr=manual] - no PR to write text for (added 2026-01-01)
 EOF
 
 run_mode() {
@@ -161,4 +165,24 @@ err=$(FM_DATA_OVERRIDE="$DATA" "$PROJECT_MODE" --pr hand-direct 2>&1 >/dev/null)
 assert_contains "$err" "only a no-mistakes ship takes it" "the direct-PR refusal did not say why"
 pass "fm-project-mode: pr=manual refuses another mode, a bound forge, an empty value, and an unknown value, but leaves --forge answerable"
 
+[ "$(run_mode push-main)" = "push-to-main off" ] || fail "push-to-main default output changed: $(run_mode push-main)"
+[ "$(FM_DATA_OVERRIDE="$DATA" "$PROJECT_MODE" --raw push-main 2>/dev/null)" = "push-to-main off" ] \
+  || fail "push-to-main --raw output changed"
+err=$(FM_DATA_OVERRIDE="$DATA" "$PROJECT_MODE" push-main-yolo 2>&1)
+[ "$(FM_DATA_OVERRIDE="$DATA" "$PROJECT_MODE" push-main-yolo 2>/dev/null)" = "push-to-main off" ] \
+  || fail "+yolo was not reported off on push-to-main"
+assert_contains "$err" "yolo is inactive for push-to-main" "the +yolo refusal did not say why"
+for flag in "" --forge; do
+  # shellcheck disable=SC2086 # An empty flag must expand to nothing.
+  out=$(FM_DATA_OVERRIDE="$DATA" "$PROJECT_MODE" $flag push-main-forge 2>/dev/null)
+  status=$?
+  [ "$status" -eq 3 ] || fail "a forge on push-to-main did not refuse${flag:+ under $flag} (status $status, got '$out')"
+done
+for flag in "" --pr; do
+  # shellcheck disable=SC2086 # An empty flag must expand to nothing.
+  out=$(FM_DATA_OVERRIDE="$DATA" "$PROJECT_MODE" $flag push-main-pr 2>/dev/null)
+  status=$?
+  [ "$status" -eq 3 ] || fail "pr=manual on push-to-main did not refuse${flag:+ under $flag} (status $status, got '$out')"
+done
+pass "fm-project-mode: push-to-main resolves, reports yolo off, and refuses forge and pr bindings"
 echo "# fm-project-mode.test.sh: all assertions passed"

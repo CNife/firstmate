@@ -6,7 +6,7 @@
 # receives. Both paths must hand the worker the same contract: a promoted
 # no-mistakes worker that never received the ask-user escalation rule or the
 # `--yes` ban is the exact delivery hole this single owner exists to close.
-# fm_dod_block <no-mistakes|direct-PR|local-only> <task-id> [branch] [<forge>]
+# fm_dod_block <no-mistakes|direct-PR|local-only|push-to-main> <task-id> [branch] [<forge>]
 # prints the block on stdout with no trailing blank line. The caller validates the
 # mode; an unknown mode is refused rather than silently rendered as the pipeline
 # contract.
@@ -177,26 +177,26 @@ EOF
   printf "If the \`firstmate-coding-guidelines\` skill name does not resolve in this session, read \`%s/.agents/skills/firstmate-coding-guidelines/SKILL.md\` instead.\n" "$root"
 }
 
-# Return 0 when <mode> is one of the two publishing modes, whose Definition of
-# done below publishes the task for review: a pull request, or on a
-# forge=gerrit project a change. local-only publishes nothing, and a scout
-# records no mode. A home that opts in with config/spawn-base-primary-checkout
+# Return 0 when <mode> is one of the publishing modes, whose Definition of
+# done below publishes the task: a pull request, a forge=gerrit change, or a
+# direct push to origin's default branch. local-only publishes nothing, and a
+# scout records no mode. A home that opts in with config/spawn-base-primary-checkout
 # reads it in bin/fm-spawn.sh, bin/fm-review-diff.sh, and bin/fm-promote.sh:
 # published work must start from, and be reviewed against, origin's tip rather
 # than a local branch carrying commits origin has never received.
 fm_mode_publishes() {  # <mode>
   case "$1" in
-    no-mistakes|direct-PR) return 0 ;;
+    no-mistakes|direct-PR|push-to-main) return 0 ;;
   esac
   return 1
 }
 
 # Closed-set gate shared by every forge-aware renderer and bin/fm-brief.sh, so a
-# caller cannot reach a half-rendered contract. local-only is refused rather than
-# rendered with an inert annotation: it publishes nothing, and its landing
-# fast-forwards local main with content the review server has never seen.
-# forge=external also refuses no-mistakes, because the pipeline's push, pr, and
-# ci steps would push to the shared origin.
+# caller cannot reach a half-rendered contract. local-only and push-to-main are
+# refused with a forge: local-only publishes nothing and would fast-forward local
+# main with content the review server has never seen, while push-to-main publishes
+# straight to origin's default branch. forge=external also refuses no-mistakes,
+# because the pipeline's push, pr, and ci steps would push to the shared origin.
 fm_forge_valid_for_mode() {  # <forge> <mode> <caller>
   local forge=$1 mode=$2 caller=$3
   case "$forge" in
@@ -205,6 +205,10 @@ fm_forge_valid_for_mode() {  # <forge> <mode> <caller>
       echo "error: $caller: unknown forge '$forge' (expected none, gerrit, forgejo, or external)" >&2
       return 1 ;;
   esac
+  if [ "$forge" != none ] && [ "$mode" = push-to-main ]; then
+    echo "error: $caller: forge=$forge cannot ship mode=push-to-main - that mode pushes straight to origin's default branch, so a forge has no meaning there; ship no-mistakes or direct-PR to publish through the forge" >&2
+    return 1
+  fi
   if [ "$forge" != none ] && [ "$mode" = local-only ]; then
     echo "error: $caller: forge=$forge cannot ship mode=local-only - that mode publishes nothing, so a forge has no meaning there, and its landing would fast-forward local main with content the review server has never seen; ship no-mistakes or direct-PR, which publish through the forge" >&2
     return 1
@@ -231,7 +235,7 @@ fm_pr_text_valid() {  # <pr> <mode> <forge> <caller>
       return 1 ;;
   esac
   if [ "$mode" != no-mistakes ]; then
-    echo "error: $caller: pr=manual ships mode=no-mistakes only - direct-PR already leaves the PR text to the worker and local-only opens no PR" >&2
+    echo "error: $caller: pr=manual ships mode=no-mistakes only - direct-PR leaves the PR text to the worker and local-only and push-to-main open no PR" >&2
     return 1
   fi
   if [ "$forge" != none ]; then
@@ -290,6 +294,10 @@ fm_base_branch_valid() {  # <base> <mode> <forge> <caller>
     echo "error: $caller: base branch '$base' is not a valid git branch name" >&2
     return 1
   fi
+  if [ "$mode" = push-to-main ]; then
+    echo "error: $caller: --base-branch is not supported on mode=push-to-main, which always lands on origin's default branch" >&2
+    return 1
+  fi
   if [ "$forge" != none ]; then
     echo "error: $caller: a base branch is not supported on forge=$forge" >&2
     return 1
@@ -308,7 +316,7 @@ fm_brief_base_branches() {  # <brief>
   ' "$1"
 }
 
-fm_ship_rule_one() {  # <no-mistakes|direct-PR|local-only> <task-id> [branch] [<forge>] [<base>]
+fm_ship_rule_one() {  # <no-mistakes|direct-PR|local-only|push-to-main> <task-id> [branch] [<forge>] [<base>]
   local mode=$1 id=$2 forge=${4:-none} base=${5:-}
   # shellcheck disable=SC2016  # literal backticks in rendered prose must stay unexpanded
   local branch=${3:-fm/$id} target='the default branch' landing='the merge into local `main`'
@@ -337,6 +345,9 @@ fm_ship_rule_one() {  # <no-mistakes|direct-PR|local-only> <task-id> [branch] [<
   case "$mode" in
     direct-PR)
       printf '%s\n' "1. Never push to $target (push only your \`$branch\` branch). Never merge a PR."
+      ;;
+    push-to-main)
+      printf '%s\n' "1. Push only to origin's default branch through the single \`git push origin HEAD:main\` your Definition of done names, and only as a fast-forward after rebasing onto origin's tip. Never force-push, never open a PR, never push to another branch or remote, and never merge."
       ;;
     local-only)
       printf '%s\n' "1. Never push to any remote and never open a PR. Work only on your \`$branch\` branch; firstmate handles $landing."
@@ -713,6 +724,20 @@ If you deliberately keep the PR a draft, append \`paused [at=<epoch>]: {why the 
 Do NOT run /no-mistakes. The configured merge authority decides whether to merge the PR; firstmate relays the outcome.
 EOF
       ;;
+    push-to-main:*)
+      cat <<EOF
+# Definition of done
+Delivery contract: mode=push-to-main$contract_consent
+Ship branch: $branch
+This task ships **push-to-main**: you publish straight to origin's default branch, with no pull request and no pipeline.
+The task is complete only when committed on your branch and that commit is pushed to origin's default branch.
+Before pushing, fetch origin and rebase your branch onto origin's default branch so the push stays a fast-forward: \`git fetch origin\` then \`git rebase origin/main\` (use the repository's default branch name). Never force-push.
+Push your HEAD with \`git push origin HEAD:main\` (replace \`main\` with the default branch name if it differs). Never open a PR, never push to another branch or remote, and never merge.
+Then append \`done [at=<epoch>]: pushed <sha> to main\` to the status file and stop, where <sha> is your HEAD commit.
+That \`done:\` is accepted only when this copy's HEAD is on origin's default branch; the check tests that commit, not merely that a branch moved.
+Do NOT run /no-mistakes. There is no PR and no merge authority step: the push is the landing.
+EOF
+      ;;
     local-only:*)
       cat <<EOF
 # Definition of done
@@ -867,7 +892,7 @@ fm_dod_should_gate_ship_done() {  # <kind> <mode> <line>
   [ "$(status_line_verb "$3")" = "done" ] || return 1
   note=$(status_line_note "$3")
   case "$2" in
-    direct-PR|local-only) return 0 ;;
+    direct-PR|local-only|push-to-main) return 0 ;;
     no-mistakes|'')
       fm_dod_note_reports_ci_ready "$note" || fm_dod_note_reports_published_change "$note" ;;
     *) return 1 ;;
@@ -1127,10 +1152,32 @@ EOF
   return 0
 }
 
+# Default branch name of <repo>, from origin/HEAD or a main/master fallback.
+fm_dod_default_branch() {  # <repo>
+  local repo=$1 ref
+  ref=$(git -C "$repo" symbolic-ref --quiet --short refs/remotes/origin/HEAD 2>/dev/null) || ref=''
+  case "$ref" in
+    origin/*) printf '%s\n' "${ref#origin/}" ;;
+    *)
+      for ref in main master; do
+        git -C "$repo" show-ref --verify --quiet "refs/remotes/origin/$ref" 2>/dev/null && { printf '%s\n' "$ref"; return 0; }
+      done
+      return 1 ;;
+  esac
+}
+
 # 0 when <sha> is on a ref that survives the disposable worktree, read from the
 # refs as they are now.
 fm_dod_named_head_on_surviving_ref() {  # <worktree> <project> <mode> <sha>
-  local wt=$1 project=$2 mode=$3 sha=$4 gate_mirror='refs/remotes/no-mistakes/*'
+  local wt=$1 project=$2 mode=$3 sha=$4 gate_mirror='refs/remotes/no-mistakes/*' default repo
+  if [ "$mode" = push-to-main ]; then
+    for repo in "$wt" "$project"; do
+      [ -n "$repo" ] && [ -d "$repo" ] || continue
+      default=$(fm_dod_default_branch "$repo") || continue
+      git -C "$repo" merge-base --is-ancestor "$sha" "refs/remotes/origin/$default" 2>/dev/null && return 0
+    done
+    return 1
+  fi
   fm_dod_ref_contains "$wt" refs/remotes "$sha" "$gate_mirror" && return 0
   fm_dod_ref_contains "$project" refs/remotes "$sha" "$gate_mirror" && return 0
   [ "$mode" = local-only ] && fm_dod_ref_contains "$project" refs/heads "$sha"
@@ -1240,6 +1287,14 @@ fm_dod_accept_ship_done() {  # <kind> <mode> <worktree> <project> <line> [<state
       fi
     fi
     return 0
+  fi
+  if [ "$mode" = push-to-main ]; then
+    if [ -n "$FM_DOD_REFRESH_FAILED" ]; then
+      printf '%s\n' "named head $sha is not on origin's default branch; could not refresh remote: $FM_DOD_REFRESH_FAILED, so this verdict used the last-known refs and the push may be there; retry once the remote is reachable"
+      return 1
+    fi
+    printf '%s\n' "named head $sha is not on origin's default branch; push-to-main accepts done only when HEAD is pushed there"
+    return 1
   fi
   if [ -n "$FM_DOD_REFRESH_FAILED" ]; then
     printf '%s\n' "named head $sha is unreachable outside the worker copy; could not refresh remote: $FM_DOD_REFRESH_FAILED, so this verdict used the last-known refs and the work may be there; retry once the remote is reachable"
