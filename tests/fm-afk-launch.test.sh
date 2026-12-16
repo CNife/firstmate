@@ -946,6 +946,47 @@ unit_daemon_terminal_receives_the_primary_harness() {
   rm -rf "$st"
 }
 
+unit_hc_captain_launches_daemon_in_tmux_host() {
+  local st entry out rc rec_backend rec_target env_backend env_target
+  st=$(mktemp -d "${TMPDIR:-/tmp}/fm-afk-hc-host.XXXXXX")
+  mkdir -p "$st/state"
+  enter_posture "$st" || fail "hc topology: could not enter fixture posture"
+  entry="$st/entry"
+  cat > "$entry" <<'SH'
+#!/usr/bin/env bash
+printf '%s\t%s\n' "${FM_SUPERVISOR_BACKEND-unset}" "${FM_SUPERVISOR_TARGET-unset}" > "$FM_HOME/hc-daemon-env"
+SH
+  chmod +x "$entry"
+  # shellcheck disable=SC2016 # positional params expand in the child shell.
+  out=$(env -u FM_SUPERVISOR_BACKEND -u FM_SUPERVISOR_TARGET -u TMUX_PANE \
+    -u HERDR_ENV -u HERDR_PANE_ID -u HERDR_SESSION \
+    FM_HOME="$st" FM_STATE_OVERRIDE="$st/state" \
+    HC_TERMINAL_ID=t9 HC_TERMINAL_SOCKET=/tmp/fm-test.sock HC_SESSION=iso1 \
+    FM_BACKEND_CONFIG_DIR="$st/no-t3" FM_AFK_LAUNCH_ENTRY="$entry" \
+    bash -c '
+      . "$1"
+      tmux() {
+        case "$1" in
+          new-session) bash -c "$5" ;;
+          has-session) return 0 ;;
+        esac
+      }
+      fm_afk_launch_main start
+    ' _ "$LAUNCH" 2>&1)
+  rc=$?
+  rec_backend=$(cut -f1 "$st/state/.afk-daemon-terminal" 2>/dev/null || true)
+  rec_target=$(cut -f2 "$st/state/.afk-daemon-terminal" 2>/dev/null || true)
+  env_backend=; env_target=
+  [ ! -f "$st/hc-daemon-env" ] || IFS=$'\t' read -r env_backend env_target < "$st/hc-daemon-env"
+  if [ "$rc" -eq 0 ] && [ "$rec_backend" = tmux ] && [ -n "$rec_target" ] \
+    && [ "$env_backend" = hc ] && [ "$env_target" = iso1:t9 ]; then
+    pass "hc topology: hc captain launches the daemon in a tmux host while supervising iso1:t9"
+  else
+    fail "hc topology: rc=$rc record=$rec_backend:$rec_target daemon_env=$env_backend:$env_target out=$out"
+  fi
+  rm -rf "$st"
+}
+
 unit_record_failure_closes_terminal() {
   local st closed
   st=$(mktemp -d "${TMPDIR:-/tmp}/fm-afk-record-fail.XXXXXX")
@@ -1923,6 +1964,7 @@ unit_herdr_partial_create_recovery
 unit_herdr_error_with_exact_ids_closes_exact
 unit_herdr_run_failure_preserves_unconfirmed_record
 unit_daemon_terminal_receives_the_primary_harness
+unit_hc_captain_launches_daemon_in_tmux_host
 unit_record_failure_closes_terminal
 unit_readiness_failure_rolls_back_terminal
 unit_readiness_failure_preserves_unconfirmed_record
