@@ -944,7 +944,7 @@ test_backend_capability_table_matches_prior_name_lists() {
         relaunch) yes_list="tmux herdr rex" ;;
         secondmate) yes_list="tmux herdr zellij rex t3code" ;;
         remote-secondmate) yes_list="herdr rex" ;;
-        supervisor) yes_list="tmux herdr rex t3code" ;;
+        supervisor) yes_list="tmux herdr rex t3code hc" ;;
       esac
       want=no
       fm_backend_list_contains "$yes_list" "$backend" && want=yes
