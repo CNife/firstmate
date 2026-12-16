@@ -100,7 +100,9 @@
 #                              only on a home that runs the host; exit 2 with one
 #                              line naming a live away record on that home.
 #
-# Supported backends: herdr, tmux, and rex for `start`; t3code only through
+# Supported backends: herdr, tmux, rex, and hc for `start` (hc runs the daemon
+# in a detached tmux session while still supervising the hc captain terminal);
+# t3code only through
 # `start-native` (T3 hosts no terminal to create, so the daemon runs as the
 # captain's own tracked background job, which means a Codex captain on t3code
 # has no away mode). Others (zellij, orca, cmux, paseo, tern) have no verified
@@ -831,8 +833,9 @@ fm_afk_launch_start() {
       herdr) fm_afk_launch_create_herdr "$captain_target" "$captain_backend"; result=$? ;;
       tmux)  fm_afk_launch_create_tmux "$captain_target" "$captain_backend"; result=$? ;;
       rex)   fm_afk_launch_create_rex "$captain_target" "$captain_backend"; result=$? ;;
+      hc)    fm_afk_launch_create_tmux "$captain_target" "$captain_backend"; result=$? ;;
       *)
-        fm_afk_launch_log "no non-visible daemon-launch primitive for backend '$captain_backend' yet (supported: herdr, tmux, rex)"
+        fm_afk_launch_log "no non-visible daemon-launch primitive for backend '$captain_backend' yet (supported: herdr, tmux, rex, hc)"
         result=1
         ;;
     esac
