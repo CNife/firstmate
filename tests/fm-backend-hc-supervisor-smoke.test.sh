@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
-# tests/fm-backend-hc-supervisor-smoke.test.sh - real herdr-core end-to-end
-# proof that hc works as an away-mode supervisor backend: a real status-
+# tests/fm-backend-hc-supervisor-smoke.test.sh - real herdr-core lab proof
+# that hc works as an away-mode supervisor backend: a real status-
 # reporting harness (omp) runs in a lab hc terminal, reads composer=empty and
 # native busy=idle, proves hc's native submit confirmation, and receives an
-# away-mode escalation injected by the real daemon launched in its detached
-# tmux host, followed by the return cleanup.
+# away-mode escalation through the omp extension transport after a completed
+# turn, launched by the real daemon in its detached tmux host, followed by the
+# return cleanup.
 #
 # Everything runs inside a bin/fm-hc-lab.sh session (unique fm-hclab-*
 # HC_SESSION, scratch XDG roots, a pinned FM_HC_SOCKET, and a fleet-state
@@ -76,7 +77,12 @@ unset FM_HC_KEEP_TASKS
 HOME_DIR=$TMP_ROOT/home
 STATE=$HOME_DIR/state
 mkdir -p "$STATE" "$HOME_DIR/config" "$HOME_DIR/data" "$HC_LAB_DIR/wt"
-mkdir -p "$STATE/omp-captain-sessions" "$STATE/omp-native-sessions"
+mkdir -p "$STATE/omp-captain-sessions"
+mkdir -p "$HC_LAB_DIR/wt/.omp/extensions" "$HC_LAB_DIR/wt/.pi/extensions/lib" "$HC_LAB_DIR/wt/bin"
+cp "$ROOT/.omp/extensions/fm-primary-omp-watch.ts" "$HC_LAB_DIR/wt/.omp/extensions/"
+cp "$ROOT/.pi/extensions/lib/fm-operational-input.ts" "$HC_LAB_DIR/wt/.pi/extensions/lib/"
+cp "$ROOT/bin/fm-operational-input.sh" "$HC_LAB_DIR/wt/bin/"
+chmod +x "$HC_LAB_DIR/wt/bin/fm-operational-input.sh"
 : > "$HOME_DIR/config/supervision-host-off"
 fm_test_tasks_toml "$HOME_DIR/.tasks.toml"
 cat > "$HOME_DIR/data/backlog.md" <<'EOF'
@@ -112,18 +118,49 @@ omp_idle() {
     && [ "$(fm_backend_busy_state hc "$TARGET")" = idle ]
 }
 
+omp_busy() {
+  [ "$(fm_backend_busy_state hc "$TARGET")" = busy ]
+}
+
+omp_busy_idle() {
+  [ "$(fm_backend_busy_state hc "$TARGET")" = idle ]
+}
+
 LABEL=hc-sup-omp
 ADDR=$(fm_backend_hc_create_task "$HC_TEST_SES" "$LABEL" "$HC_LAB_DIR/wt") \
   || fail "could not create the hc supervisor captain terminal"
 TARGET="$HC_TEST_SES:$ADDR"
 wait_for 10 fm_backend_hc_target_ready "$TARGET" "$LABEL" \
   || fail "new hc terminal $TARGET did not become ready"
-OMP_ENV_UNSET='-u PI_SESSION_FILE -u PI_SESSION_ID -u OMP_BASH_SESSION -u PI_TOOL_CALL_ID -u PI_TERMINAL_OWNER_PID -u PI_TOUCH_ID -u PI_TOUCH_OVNFS -u PI_TOUCH_SOCK -u PI_TOUCH_SYNC -u CLAUDECODE -u PI_CODING_AGENT'
-fm_backend_hc_send_text_line "$TARGET" "exec env $OMP_ENV_UNSET \"$OMP_BIN\" --session-dir \"$STATE/omp-captain-sessions\"" "$LABEL" \
+OMP_ENV_UNSET='-u PI_SESSION_FILE -u PI_SESSION_ID -u OMP_BASH_SESSION -u PI_TOOL_CALL_ID -u PI_TERMINAL_OWNER_PID -u PI_TOUCH_ID -u PI_TOUCH_OVNFS -u PI_TOUCH_SOCK -u PI_TOUCH_SYNC -u CLAUDECODE -u PI_CODING_AGENT -u FM_TASK_ID -u FM_STATE_OVERRIDE -u FM_ROOT_OVERRIDE'
+fm_backend_hc_send_text_line "$TARGET" "exec env $OMP_ENV_UNSET FM_HOME=\"$HOME_DIR\" HC_SESSION=\"$HC_TEST_SES\" HC_TERMINAL_ID=\"$ADDR\" \"$OMP_BIN\" --session-dir \"$STATE/omp-captain-sessions\"" "$LABEL" \
   || fail "could not start real omp in $TARGET"
 wait_for 60 omp_idle \
   || fail "real omp did not settle idle in $TARGET (composer=$(fm_backend_composer_state hc "$TARGET"), busy=$(fm_backend_busy_state hc "$TARGET"))"
 pass "hc supervisor: real omp terminal reads composer=empty and busy=idle"
+
+wait_for 20 test -s "$STATE/extensions/omp-primary-watch/supervisor-registration.json" \
+  || fail "real omp did not publish the extension supervisor registration"
+REG_TARGET=$(jq -r '.target // ""' "$STATE/extensions/omp-primary-watch/supervisor-registration.json" 2>/dev/null) || REG_TARGET=
+REG_BACKEND=$(jq -r '.backend // ""' "$STATE/extensions/omp-primary-watch/supervisor-registration.json" 2>/dev/null) || REG_BACKEND=
+OMP_EXT_PID=$(jq -r '.pid // ""' "$STATE/extensions/omp-primary-watch/supervisor-registration.json" 2>/dev/null) || OMP_EXT_PID=
+[ "$REG_TARGET" = "$TARGET" ] \
+  || fail "omp extension registered supervisor target '$REG_TARGET', expected '$TARGET'"
+[ "$REG_BACKEND" = hc ] || fail "omp extension registered supervisor backend '$REG_BACKEND', expected hc"
+case "$OMP_EXT_PID" in ''|*[!0-9]*) fail "omp extension registration lacks a numeric pid: '$OMP_EXT_PID'" ;; esac
+printf '%s\n' "$OMP_EXT_PID" > "$STATE/.lock"
+pass "hc supervisor: real omp extension registered target $TARGET as the primary session"
+
+raw=$("$ROOT/bin/fm-hc-lab.sh" run "$HC_TEST_SES" send --json "$ADDR" --wait --timeout 1 -- "Reply with exactly OK" 2>&1) \
+  || fail "hc send --wait failed against real omp: $raw"
+printf '%s' "$raw" | jq -e '.started == true or .wait.status == "working"' >/dev/null 2>&1 \
+  || fail "hc send --wait did not report native started/working proof for real omp: $raw"
+pass "hc supervisor: real hc send --wait reports native started/working proof for omp"
+wait_for 30 omp_busy \
+  || fail "busy_state never reported busy for the real omp turn"
+wait_for 120 omp_busy_idle \
+  || fail "busy_state never returned idle after the real omp turn"
+pass "hc supervisor: real omp busy_state reported busy and then idle"
 
 TMUX_ROOT=$TMP_ROOT/tmux
 mkdir -p "$TMUX_ROOT"
@@ -214,6 +251,8 @@ grep -F 'fake-c1.status: done: PR https://example.test/pr/300' "$SESSION_FILE" >
 if grep -E 'inject (failed|deferred)' "$STATE/.supervise-daemon.log" >/dev/null; then
   fail "daemon reported an injection failure: $(grep -E 'inject (failed|deferred)' "$STATE/.supervise-daemon.log")"
 fi
+grep -F "inject delivered via omp extension: target=$TARGET" "$STATE/.supervise-daemon.log" >/dev/null \
+  || fail "daemon did not record delivery through the omp extension transport"
 pass "hc supervisor: daemon injected the digest into the real hc omp terminal, busy_state reported busy, and the buffer cleared"
 
 stop_out=$(env -u FM_SUPERVISOR_TARGET -u FM_SUPERVISOR_BACKEND -u TMUX -u TMUX_PANE \
@@ -233,22 +272,4 @@ pass "hc supervisor: away return tore down the tmux daemon host, cleared the rec
 
 fm_backend_kill hc "$TARGET" || fail "could not close the hc captain terminal"
 TARGET=
-
-LABEL=hc-sup-omp-native
-ADDR=$(fm_backend_hc_create_task "$HC_TEST_SES" "$LABEL" "$HC_LAB_DIR/wt") \
-  || fail "could not create the hc native-submit probe terminal"
-TARGET="$HC_TEST_SES:$ADDR"
-wait_for 10 fm_backend_hc_target_ready "$TARGET" "$LABEL" \
-  || fail "new hc terminal $TARGET did not become ready"
-fm_backend_hc_send_text_line "$TARGET" "exec env $OMP_ENV_UNSET \"$OMP_BIN\" --session-dir \"$STATE/omp-native-sessions\"" "$LABEL" \
-  || fail "could not start real omp in $TARGET"
-wait_for 60 omp_idle \
-  || fail "real omp did not settle idle in $TARGET (composer=$(fm_backend_composer_state hc "$TARGET"), busy=$(fm_backend_busy_state hc "$TARGET"))"
-raw=$("$ROOT/bin/fm-hc-lab.sh" run "$HC_TEST_SES" send --json "$ADDR" --wait --timeout 1 -- "Reply with exactly OK" 2>&1) \
-  || fail "hc send --wait failed against real omp: $raw"
-printf '%s' "$raw" | jq -e '.started == true or .wait.status == "working"' >/dev/null 2>&1 \
-  || fail "hc send --wait did not report native started/working proof for real omp: $raw"
-fm_backend_kill hc "$TARGET" || fail "could not close the hc native-submit probe terminal"
-TARGET=
-pass "hc supervisor: real hc send --wait reports native started/working proof for omp"
 echo FM_TEST_COMPLETE
