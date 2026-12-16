@@ -1718,6 +1718,93 @@ window_for_task() {  # <task-key> [state]
 #     human's half-typed line, or a previous injection's unsent text), defer
 #     entirely - injecting would merge with the human's text. T3 Code has no
 #     composer and reports the guard as empty.
+fm_supervisor_extension_registered() {  # <state> <backend> <target>
+  local state=$1 backend=$2 target=$3 reg info version pid reg_backend reg_target
+  [ "$backend" = hc ] || return 1
+  reg="$state/extensions/omp-primary-watch/supervisor-registration.json"
+  [ -f "$reg" ] || return 1
+  info=$(jq -r '[(.version // 0), (.pid // ""), (.backend // ""), (.target // "")] | @tsv' "$reg" 2>/dev/null) || return 1
+  IFS=$'\t' read -r version pid reg_backend reg_target <<< "$info" || return 1
+  [ "$version" = 1 ] && [ "$reg_backend" = "$backend" ] && [ "$reg_target" = "$target" ] || return 1
+  case "$pid" in ''|*[!0-9]*) return 1 ;; esac
+  kill -0 "$pid" 2>/dev/null
+}
+
+fm_supervisor_extension_submit() {  # <state> <target> <message>
+  local state=$1 target=$2 msg=$3 base req_dir ack_dir crc size id req ack tmp tries i ack_id ack_ok ack_err
+  base="$state/extensions/omp-primary-watch"
+  req_dir="$base/supervisor-requests"
+  ack_dir="$base/supervisor-acks"
+  mkdir -p "$req_dir" "$ack_dir" 2>/dev/null || {
+    INJECT_LAST_VERDICT=unknown
+    INJECT_LAST_FAILURE="extension request directory could not be created"
+    return 1
+  }
+  read -r crc size <<< "$(printf '%s\n%s' "$target" "$msg" | cksum)" || {
+    INJECT_LAST_VERDICT=unknown
+    INJECT_LAST_FAILURE="could not derive an extension request id"
+    return 1
+  }
+  id="ext-$crc-$size"
+  req="$req_dir/$id.json"
+  ack="$ack_dir/$id.json"
+  if [ -f "$ack" ]; then
+    ack_id=$(jq -r '.id // ""' "$ack" 2>/dev/null) || ack_id=
+    if [ "$ack_id" = "$id" ]; then
+      ack_ok=$(jq -r '.ok // false' "$ack" 2>/dev/null) || ack_ok=
+      ack_err=$(jq -r '.error // ""' "$ack" 2>/dev/null) || ack_err=
+      rm -f "$ack" "$req" 2>/dev/null || true
+      if [ "$ack_ok" = true ]; then
+        INJECT_LAST_VERDICT=empty
+        return 0
+      fi
+      INJECT_LAST_VERDICT=unknown
+      INJECT_LAST_FAILURE="extension rejected delivery: ${ack_err:-unknown}"
+      return 1
+    fi
+  fi
+  if [ ! -f "$req" ]; then
+    tmp=$(mktemp "$req_dir/.request.XXXXXX") || {
+      INJECT_LAST_VERDICT=unknown
+      INJECT_LAST_FAILURE="extension request file could not be created"
+      return 1
+    }
+    if ! jq -cn --arg id "$id" --arg target "$target" --arg text "$msg" \
+      '{version:1,id:$id,backend:"hc",target:$target,text:$text}' > "$tmp" \
+      || ! mv -f "$tmp" "$req"; then
+      rm -f "$tmp" 2>/dev/null || true
+      INJECT_LAST_VERDICT=unknown
+      INJECT_LAST_FAILURE="extension request file could not be published"
+      return 1
+    fi
+  fi
+  tries=${FM_INJECT_EXTENSION_WAIT_TRIES:-100}
+  case "$tries" in ''|*[!0-9]*|0) tries=100 ;; esac
+  i=0
+  while [ "$i" -lt "$tries" ]; do
+    if [ -f "$ack" ]; then
+      ack_id=$(jq -r '.id // ""' "$ack" 2>/dev/null) || ack_id=
+      if [ "$ack_id" = "$id" ]; then
+        ack_ok=$(jq -r '.ok // false' "$ack" 2>/dev/null) || ack_ok=
+        ack_err=$(jq -r '.error // ""' "$ack" 2>/dev/null) || ack_err=
+        rm -f "$ack" "$req" 2>/dev/null || true
+        if [ "$ack_ok" = true ]; then
+          INJECT_LAST_VERDICT=empty
+          return 0
+        fi
+        INJECT_LAST_VERDICT=unknown
+        INJECT_LAST_FAILURE="extension rejected delivery: ${ack_err:-unknown}"
+        return 1
+      fi
+    fi
+    sleep 0.05
+    i=$((i + 1))
+  done
+  INJECT_LAST_VERDICT=unknown
+  INJECT_LAST_FAILURE="extension delivery was not confirmed before the poll limit"
+  return 1
+}
+
 inject_msg() {  # <message> [state] [exact] [request-id]
   local msg=$1 state target backend retries sleep_s verdict composer reason encoded bytes errf err='' body exact=${3:-} request_id=${4:-}
   state="${2:-$(_state_root)}"
@@ -1749,6 +1836,17 @@ inject_msg() {  # <message> [state] [exact] [request-id]
   backend="${FM_SUPERVISOR_BACKEND:-tmux}"
   fm_backend_target_exists "$backend" "$target" \
     || { INJECT_LAST_FAILURE="supervisor target $target not found on $backend"; return 1; }
+  if [ "$exact" != exact ] && fm_supervisor_extension_registered "$state" "$backend" "$target"; then
+    INJECT_SUBMIT_ATTEMPTED=1
+    INJECT_SENT_MSG=$msg
+    if fm_supervisor_extension_submit "$state" "$target" "$msg"; then
+      log "inject delivered via omp extension: target=$target"
+      wedge_alarm_rex_clear
+      return 0
+    fi
+    log "inject $INJECT_LAST_FAILURE"
+    return 1
+  fi
   # (3) Busy-guard: never inject into an in-use supervisor endpoint.
   if pane_is_busy "$target" "$backend"; then
     INJECT_LAST_FAILURE="deferred: supervisor pane busy (agent mid-turn)"

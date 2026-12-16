@@ -1454,6 +1454,73 @@ EOF
   pass ".omp watch extension: every wake omp merged into one message is consumed, and a message without a wake's full text consumes nothing"
 }
 
+test_watch_extension_supervisor_transport() {
+  local repo home out status
+  repo="$TMP_ROOT/supervisor-transport/repo"
+  home="$TMP_ROOT/supervisor-transport/home"
+  install_omp_extension_fixture "$repo"
+  mkdir -p "$home/state"
+  out=$(env -u FM_TASK_ID -u FM_STATE_OVERRIDE -u FM_ROOT_OVERRIDE \
+    FM_HOME="$home" HC_SESSION=iso1 HC_TERMINAL_ID=t9 EXT="$repo/.omp/extensions/fm-primary-omp-watch.ts" \
+    node --input-type=module 2>&1 <<'EOF'
+import { pathToFileURL } from "node:url";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+const home = process.env.FM_HOME;
+const state = `${home}/state`;
+mkdirSync(state, { recursive: true });
+writeFileSync(`${state}/.lock`, `${process.pid}\n`);
+const sent = [];
+const pi = {
+  on() {},
+  registerCommand() {},
+  registerTool() {},
+  sendUserMessage(message, options) { sent.push({ message, options }); return undefined; },
+};
+async function waitFor(check, label) {
+  for (let i = 0; i < 100; i += 1) {
+    if (check()) return;
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+  throw new Error(`timed out waiting for ${label}`);
+}
+const mod = await import(pathToFileURL(process.env.EXT).href);
+mod.default(pi);
+const base = `${state}/extensions/omp-primary-watch`;
+const registration = `${base}/supervisor-registration.json`;
+const requests = `${base}/supervisor-requests`;
+const acks = `${base}/supervisor-acks`;
+await waitFor(() => existsSync(registration), "supervisor registration");
+const reg = JSON.parse(readFileSync(registration, "utf8"));
+if (reg.version !== 1 || reg.pid !== process.pid || reg.backend !== "hc" || reg.target !== "iso1:t9") {
+  throw new Error(`unexpected supervisor registration: ${JSON.stringify(reg)}`);
+}
+const first = { version: 1, id: "ext-test-1", backend: "hc", target: "iso1:t9", text: "FIRSTMATE_OP: v1 away-supervisor: extension body" };
+writeFileSync(`${requests}/ext-test-1.json`, JSON.stringify(first));
+await waitFor(() => existsSync(`${acks}/ext-test-1.json`), "first supervisor ack");
+const firstAck = JSON.parse(readFileSync(`${acks}/ext-test-1.json`, "utf8"));
+if (firstAck.id !== "ext-test-1" || firstAck.ok !== true) throw new Error(`first ack failed: ${JSON.stringify(firstAck)}`);
+if (sent.length !== 1 || sent[0].message !== first.text || sent[0].options?.deliverAs !== "followUp") {
+  throw new Error(`unexpected supervisor send: ${JSON.stringify(sent)}`);
+}
+if (existsSync(`${requests}/ext-test-1.json`)) throw new Error("processed request was not removed");
+writeFileSync(`${state}/.lock`, "999999\n");
+const second = { ...first, id: "ext-test-2", text: "FIRSTMATE_OP: v1 away-supervisor: locked out" };
+writeFileSync(`${requests}/ext-test-2.json`, JSON.stringify(second));
+await waitFor(() => existsSync(`${acks}/ext-test-2.json`), "rejected supervisor ack");
+const secondAck = JSON.parse(readFileSync(`${acks}/ext-test-2.json`, "utf8"));
+if (secondAck.id !== "ext-test-2" || secondAck.ok !== false || !/lock/.test(secondAck.error || "")) {
+  throw new Error(`lock refusal ack was wrong: ${JSON.stringify(secondAck)}`);
+}
+if (sent.length !== 1) throw new Error(`a non-owning session must not send: ${JSON.stringify(sent)}`);
+process.exit(0);
+EOF
+)
+  status=$?
+  expect_code 0 "$status" "omp supervisor extension transport: $out"
+  [ -z "$out" ] || fail "omp supervisor extension transport test printed output: $out"
+  pass ".omp watch extension: hc supervisor requests deliver once through sendUserMessage and require session lock ownership"
+}
+
 test_detection_anchored_name_and_marker_precedence
 test_lock_identity_and_liveness_classification
 test_bun_package_omp_identity_unit_shapes
@@ -1480,3 +1547,4 @@ test_watch_extension_keeps_the_arm_without_the_file_or_with_off
 test_watch_extension_replays_a_host_only_boundary_across_replacement
 test_watch_extension_delivers_a_split_host_close_whole
 test_watch_extension_consumes_wakes_merged_into_one_message
+test_watch_extension_supervisor_transport

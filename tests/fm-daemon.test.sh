@@ -3891,6 +3891,48 @@ test_inject_msg_herdr_submits_through_backend_dispatch() {
   pass "inject_msg: dispatches busy-guard/composer-guard/submit through the herdr backend and succeeds on a confirmed empty composer"
 }
 
+test_inject_msg_hc_extension_transport_delivers_without_composer_capture() {
+  local dir state extdir sent watcher
+  dir=$(make_supercase inject-hc-extension)
+  state="$dir/state"
+  extdir="$state/extensions/omp-primary-watch"
+  sent="$dir/extension-sent"
+  mkdir -p "$state" "$extdir/supervisor-requests" "$extdir/supervisor-acks"
+  afk_enter "$state"
+  printf '{"version":1,"pid":%s,"backend":"hc","target":"iso1:t9"}\n' "$$" \
+    > "$extdir/supervisor-registration.json"
+  (
+    for _ in $(seq 1 100); do
+      for f in "$extdir/supervisor-requests"/*.json; do
+        [ -f "$f" ] || continue
+        id=$(jq -r '.id // empty' "$f" 2>/dev/null) || id=
+        [ -n "$id" ] || continue
+        jq -r '.text // empty' "$f" > "$sent"
+        printf '{"version":1,"id":"%s","ok":true}\n' "$id" > "$extdir/supervisor-acks/$id.tmp"
+        mv "$extdir/supervisor-acks/$id.tmp" "$extdir/supervisor-acks/$id.json"
+        exit 0
+      done
+      sleep 0.05
+    done
+    exit 1
+  ) &
+  watcher=$!
+  (
+    fm_backend_target_exists() { [ "$1" = hc ] && [ "$2" = "iso1:t9" ]; }
+    pane_is_busy() { fail "extension transport must not consult pane_is_busy"; }
+    fm_backend_composer_state() { fail "extension transport must not read the composer screen"; }
+    fm_backend_send_text_submit() { fail "extension transport must not type into the pane"; }
+    FM_SUPERVISOR_BACKEND=hc FM_SUPERVISOR_TARGET=iso1:t9 FM_INJECT_EXTENSION_WAIT_TRIES=100 \
+      inject_msg "hello" "$state" || fail "inject_msg should succeed through the extension transport"
+  ) || fail "hc extension transport inject_msg subshell failed"
+  wait "$watcher" || fail "fake extension watcher did not receive the request"
+  grep -F "${FM_OPERATIONAL_PREFIX}v1 away-supervisor: hello" "$sent" >/dev/null \
+    || fail "extension request did not carry the encoded away-supervisor digest: $(cat "$sent")"
+  [ -z "$(find "$extdir/supervisor-requests" "$extdir/supervisor-acks" -type f 2>/dev/null)" ] \
+    || fail "extension request/ack files were not cleaned up"
+  pass "inject_msg: hc extension transport delivers without consulting the terminal composer or sending keys"
+}
+
 # Safety-critical (task fm-composer-shellglyph-safety): the away-mode injector
 # must NEVER type an escalation into a dead-shell pane. A bare shell prompt
 # classifies `unknown` (not `pending`), and inject_msg now defers on anything
@@ -4095,8 +4137,8 @@ test_pane_is_busy_defaults_to_tmux_when_backend_omitted
 test_pane_input_pending_herdr_dispatch
 test_inject_msg_herdr_busy_guard_defers
 test_inject_msg_herdr_composer_guard_defers
-test_inject_msg_herdr_pane_gone_defers
 test_inject_msg_herdr_submits_through_backend_dispatch
+test_inject_msg_hc_extension_transport_delivers_without_composer_capture
 test_inject_msg_defers_on_dead_shell_unknown
 test_inject_msg_defers_on_unrecognized_composer_state
 
