@@ -65,7 +65,7 @@
 // handoff.
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 // typebox resolves inside omp's extension loader (verified, omp 18.1.11); the
@@ -151,7 +151,11 @@ const hostScript = `${fmRoot}/bin/fm-supervision-host.sh`;
 const marker = `${state}/.omp-watch-extension-loaded`;
 const handoffDir = `${state}/extensions/omp-primary-watch`;
 const actionableHandoff = `${handoffDir}/session-replacement-actionable.json`;
+const supervisorRegistration = `${handoffDir}/supervisor-registration.json`;
+const supervisorRequestDir = `${handoffDir}/supervisor-requests`;
+const supervisorAckDir = `${handoffDir}/supervisor-acks`;
 const extensionVersion = `sha256:${createHash("sha256").update(readFileSync(extensionFile)).digest("hex")}`;
+const supervisorPollMs = positiveInteger("FM_OMP_SUPERVISOR_POLL_MS", 100);
 const retryBaseMs = positiveInteger("FM_WATCH_REARM_RETRY_BASE_MS", 250);
 const retryMaxMs = positiveInteger("FM_WATCH_REARM_RETRY_MAX_MS", 4000);
 const retryLimit = positiveInteger("FM_WATCH_REARM_RETRY_LIMIT", 5);
@@ -216,6 +220,18 @@ function positiveInteger(name: string, fallback: number): number {
   const value = Number(process.env[name]);
   if (!Number.isFinite(value) || value <= 0) return fallback;
   return Math.floor(value);
+}
+
+function hcSupervisorTarget(): string {
+  const terminal = process.env.HC_TERMINAL_ID || "";
+  if (!terminal) return "";
+  return `${process.env.HC_SESSION || "default"}:${terminal}`;
+}
+
+function writeJsonAtomic(path: string, value: unknown): void {
+  const tmp = `${path}.tmp.${process.pid}.${Date.now()}.${Math.floor(Math.random() * 1000000)}`;
+  writeFileSync(tmp, `${JSON.stringify(value)}\n`);
+  renameSync(tmp, path);
 }
 
 function parentPid(pid: string): string {
@@ -583,6 +599,102 @@ export default function (pi: ExtensionAPI) {
   if (process.env.FM_TASK_ID) return;
   let generation = createGeneration();
   activateGeneration(generation);
+
+  const supervisorTarget = hcSupervisorTarget();
+  let supervisorTimer: ReturnType<typeof setInterval> | null = null;
+  let supervisorRegistered = false;
+
+  function writeSupervisorAck(id: string, result: { ok: boolean; error?: string }): void {
+    try {
+      mkdirSync(supervisorAckDir, { recursive: true });
+      writeJsonAtomic(`${supervisorAckDir}/${id}.json`, { version: 1, id, ...result });
+    } catch {
+      // A failed acknowledgement leaves the request pending for the daemon's next retry.
+    }
+  }
+
+  function discardSupervisorRequest(path: string): void {
+    try {
+      unlinkSync(path);
+    } catch {
+      // Already removed by a concurrent replacement.
+    }
+  }
+
+  function processSupervisorRequests(): void {
+    if (!supervisorTarget || !generationIsLive(generation)) return;
+    let files: string[] = [];
+    try {
+      files = readdirSync(supervisorRequestDir);
+    } catch {
+      return;
+    }
+    for (const file of files) {
+      if (!file.endsWith(".json")) continue;
+      const path = `${supervisorRequestDir}/${file}`;
+      let request: { id?: unknown; backend?: unknown; target?: unknown; text?: unknown };
+      try {
+        request = JSON.parse(readFileSync(path, "utf8"));
+      } catch {
+        continue;
+      }
+      const id = typeof request.id === "string" ? request.id : "";
+      if (!/^[A-Za-z0-9._-]+$/.test(id)) {
+        discardSupervisorRequest(path);
+        continue;
+      }
+      if (request.backend !== "hc" || request.target !== supervisorTarget || typeof request.text !== "string") {
+        writeSupervisorAck(id, { ok: false, error: "target mismatch or malformed request" });
+        discardSupervisorRequest(path);
+        continue;
+      }
+      if (lockOwnership() !== "owned") {
+        writeSupervisorAck(id, { ok: false, error: "session lock not owned" });
+        discardSupervisorRequest(path);
+        continue;
+      }
+      try {
+        pi.sendUserMessage(request.text, { deliverAs: "followUp" });
+        writeSupervisorAck(id, { ok: true });
+      } catch (error) {
+        const detail = error instanceof Error ? error.message : String(error);
+        writeSupervisorAck(id, { ok: false, error: detail });
+      }
+      discardSupervisorRequest(path);
+    }
+  }
+
+  function startSupervisorListener(): void {
+    if (!supervisorTarget) return;
+    try {
+      mkdirSync(supervisorRequestDir, { recursive: true });
+      mkdirSync(supervisorAckDir, { recursive: true });
+      writeJsonAtomic(supervisorRegistration, { version: 1, pid: process.pid, backend: "hc", target: supervisorTarget });
+      supervisorRegistered = true;
+    } catch {
+      return;
+    }
+    if (!supervisorTimer) {
+      supervisorTimer = setInterval(processSupervisorRequests, supervisorPollMs);
+      supervisorTimer.unref?.();
+    }
+    processSupervisorRequests();
+  }
+
+  function stopSupervisorListener(): void {
+    if (supervisorTimer) {
+      clearInterval(supervisorTimer);
+      supervisorTimer = null;
+    }
+    if (supervisorRegistered) {
+      try {
+        unlinkSync(supervisorRegistration);
+      } catch {
+        // Registration may already be gone.
+      }
+      supervisorRegistered = false;
+    }
+  }
 
   async function sendWake(
     owner: SessionGeneration,
@@ -1194,6 +1306,7 @@ export default function (pi: ExtensionAPI) {
     if (generation.stopping) generation = createGeneration();
     activateGeneration(generation);
     markLoaded();
+    startSupervisorListener();
     if (lockOwnership() !== "owned") return;
     activateOwnedWatch(generation);
   });
@@ -1202,6 +1315,7 @@ export default function (pi: ExtensionAPI) {
     // replacement handoff is always persisted when anything is pending; a
     // terminal quit then merely replays an already-drained wake next start.
     if (replacementCoordinator.receiver === receiveReplacementActionable) replacementCoordinator.receiver = null;
+    stopSupervisorListener();
     await stopSessionGeneration(generation, true);
   });
 
@@ -1232,4 +1346,6 @@ export default function (pi: ExtensionAPI) {
   });
 
   markLoaded();
+  startSupervisorListener();
+  process.once("exit", stopSupervisorListener);
 }
