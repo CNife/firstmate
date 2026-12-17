@@ -752,6 +752,14 @@
     {
       "path": ".agents/skills/validation-supervision/SKILL.md",
       "audience": "agent-runtime"
+    },
+    {
+      "path": ".agents/skills/meeting-minutes/SKILL.md",
+      "audience": "agent-runtime"
+    },
+    {
+      "path": ".agents/skills/meeting-minutes/references/html-template.md",
+      "audience": "agent-runtime"
     }
   ]
 }
