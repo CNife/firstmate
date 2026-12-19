@@ -1700,6 +1700,22 @@ test_completion_closes_a_local_only_ship_before_reporting_success() {
   pass "completion closes a local-only ship, with its landing note, before reporting success"
 }
 
+test_completion_closes_a_push_to_main_ship_before_reporting_success() {
+  local case_dir id out
+  id=atomic-close-ptm
+  case_dir=$(make_home close-push-to-main)
+  add_item "$case_dir" "$id"
+  start_item "$case_dir" "$id"
+  write_task_meta "$case_dir" "$id" ship push-to-main "spawn_gen=spawn-close-ptm"
+
+  out=$(run_teardown "$case_dir" "$id") || fail "teardown failed: $out"
+  [ "$(row_state "$case_dir" "$id")" = "done" ] \
+    || fail "teardown reported success with the item still $(row_state "$case_dir" "$id")"
+  assert_grep 'pushed to main' "$(backlog_of "$case_dir")" \
+    "a push-to-main landing was closed without its pushed-to-main note"
+  pass "completion closes a push-to-main ship, with its landing note, before reporting success"
+}
+
 test_completion_closes_a_scout_with_its_report() {
   local case_dir id out
   id=atomic-close-b6
@@ -2204,6 +2220,27 @@ test_recovery_replays_a_discarded_scout_close_as_discarded() {
   assert_absent "$(home_of "$case_dir")/state/$id.backlog-close" \
     "a replayed scout discard left its record behind"
   pass "session start replays a recorded scout discard as discarded"
+}
+
+test_recovery_replays_a_push_to_main_close() {
+  local case_dir id out
+  id=atomic-heal-ptm-b9
+  case_dir=$(make_home heal-pending-ptm)
+  add_item "$case_dir" "$id"
+  start_item "$case_dir" "$id"
+  printf 'id=%s\ndata=%s\nspawn_gen=spawn-heal-ptm\narg=--note\narg=pushed%%20to%%20main\n' \
+    "$id" "$(home_of "$case_dir")/data" \
+    > "$(home_of "$case_dir")/state/$id.backlog-close"
+
+  out=$(run_bootstrap "$case_dir")
+  [ "$(row_state "$case_dir" "$id")" = "done" ] \
+    || fail "session start left a recorded push-to-main close at $(row_state "$case_dir" "$id"): $out"
+  tasks-axi show "$id" --file "$(backlog_of "$case_dir")" --full \
+    | grep -Fxq '  body: pushed to main' \
+    || fail "the replayed push-to-main close did not record pushed to main as its note"
+  assert_absent "$(home_of "$case_dir")/state/$id.backlog-close" \
+    "a replayed push-to-main close left its record behind"
+  pass "session start replays a recorded push-to-main close with its decoded note"
 }
 
 test_recovery_replays_a_gerrit_close_with_its_change_url_as_a_note() {
@@ -3253,6 +3290,7 @@ test_dispatch_interruption_during_kimi_readiness_fails_before_commit
 test_dispatch_does_not_resurrect_a_row_closed_after_preflight
 test_dispatch_fails_when_its_row_vanishes_after_preflight
 test_completion_closes_a_local_only_ship_before_reporting_success
+test_completion_closes_a_push_to_main_ship_before_reporting_success
 test_completion_closes_a_scout_with_its_report
 test_forced_scout_discard_records_no_report
 test_completion_refuses_a_legacy_record_without_an_incarnation
@@ -3274,6 +3312,7 @@ test_recovery_rejects_an_internal_worker_record_symlink
 test_recovery_ignores_a_symlinked_worker_record
 test_recovery_replays_a_close_an_interrupted_cleanup_left_open
 test_recovery_replays_a_discarded_scout_close_as_discarded
+test_recovery_replays_a_push_to_main_close
 test_recovery_replays_a_gerrit_close_with_its_change_url_as_a_note
 test_recovery_backfills_a_recorded_link_on_an_already_done_item
 test_recovery_preserves_a_close_when_the_backlog_cannot_be_read
