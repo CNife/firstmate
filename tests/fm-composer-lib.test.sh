@@ -2035,6 +2035,33 @@ test_codex_hook_screens_hide_the_composer() {
   pass 'Codex hook review and browser selections do not classify as composer input or empty'
 }
 
+# agy 1.6.1 renders its composer as a `>` row between two solid rules with a
+# right-aligned `<mode> · <model> · <effort>` status bar directly below. The
+# idle status bar also carries `? for shortcuts`; typing a draft removes it.
+# Only the complete shape is recognized, and busy (`esc to cancel`) or blocked
+# screens never become a composer verdict.
+test_agy_rules_composer_frames() {
+  local rule idle draft stale shell busy trust bare
+  rule=$(printf '─%.0s' $(seq 1 120))
+  idle="$rule"$'\n> Auto mode: edits & safe commands auto-approved (shift+tab to cycle)\n'"$rule"$'\n? for shortcuts                                                           auto · Gemini Neon · high'
+  draft="$rule"$'\n> hi\n'"$rule"$'\n                                                                       auto · Gemini Neon · high'
+  shell=$'16:06 cnife@CNifeHome /home/cnife/tmp\n%'
+  busy="$rule"$'\n> Auto mode: edits & safe commands auto-approved (shift+tab to cycle)\n'"$rule"$'\nesc to cancel                                                             auto · Gemini Neon · high'
+  trust=$'Accessing workspace:\n/tmp\nDo you trust the contents of this project?\n> Yes, I trust this folder\n  No, exit\n                                                                auto · Gemini Neon · high'
+  bare="$rule"$'\n>\n'"$rule"
+  stale="$idle"$'\n16:06 cnife@CNifeHome /home/cnife\n%'
+  assert_screen 'agy 1.6.1 idle frame' empty "$CAPS_PLAIN" "$idle"
+  assert_screen 'agy 1.6.1 idle frame under tmux cursor caps' empty "$CAPS_TMUX" "$idle" 1 probe-absent
+  assert_screen 'agy 1.6.1 draft frame' pending "$CAPS_PLAIN" "$draft"
+  assert_screen 'agy 1.6.1 draft frame under tmux cursor caps' pending "$CAPS_TMUX" "$draft" 1 probe-absent
+  assert_screen 'agy exited login shell' unknown "$CAPS_PLAIN" "$shell"
+  assert_screen 'agy busy frame is never a composer verdict' unknown "$CAPS_PLAIN" "$busy"
+  assert_screen 'agy trust dialog is never a composer verdict' unknown "$CAPS_PLAIN" "$trust"
+  assert_screen 'agy composer rules without the status anchor stay unknown' unknown "$CAPS_PLAIN" "$bare"
+  assert_screen 'agy stale frame above a newer prompt stays unknown' unknown "$CAPS_PLAIN" "$stale"
+  pass 'agy 1.6.1 separator composer frames classify empty/pending and reject busy, dialogs, dead shells, and stale frames'
+}
+
 test_background_exit_picker_stays_pending_and_blocks_retry
 test_codex_hook_screens_hide_the_composer
 test_dialog_heading_and_footer_must_be_the_recorded_lines
@@ -2043,3 +2070,4 @@ test_quoted_exit_picker_text_is_not_a_dialog
 test_kiro_near_gray_ghost_is_stripped_and_real_text_survives
 test_kiro_palette_gray_ghost_is_stripped_and_chromatic_indexes_survive
 test_composer_widening_is_kiro_only
+test_agy_rules_composer_frames
