@@ -1071,13 +1071,19 @@ test_agy_pre_trusted_path_that_never_turns_busy_fails_the_spawn() {
 }
 
 test_agy_missing_binary_refuses_before_pane_creation() {
-  local id rec out rc
+  local id rec out rc saved_base
   id="agy-missing-z5-$$"
   rec=$(make_agy_spawn_case missing "$id")
   read_agy_spawn_record "$rec"
   rm "$FAKEBIN_DIR/agy"
+  saved_base=$BASE_PATH
+  BASE_PATH=$(fm_test_base_path_sans "$BASE_PATH" agy) || {
+    BASE_PATH=$saved_base
+    fail "could not isolate PATH without agy"
+  }
   rc=0
   out=$(run_agy_spawn "$CASE_DIR" "$HOME_DIR" "$PROJ_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$id") || rc=$?
+  BASE_PATH=$saved_base
   [ "$rc" -ne 0 ] || fail "a missing agy executable should refuse the spawn"
   assert_contains "$out" "agy executable not found on PATH" "missing agy diagnostic lacked its concrete reason"
   [ -s "$CASE_DIR/launch.log" ] && fail "a missing agy executable created a launch command" || true
@@ -1136,6 +1142,30 @@ test_agy_spawn_arms_no_busy_wiring() {
   pass "fm-spawn: agy arms no busy wiring and writes no sidecar"
 }
 
+test_agy_1_6_1_composer_frames_match_hc_capture() {
+  local rule idle draft shell busy caps
+  rule=$(printf '─%.0s' $(seq 1 120))
+  caps=$'styled=0\ncursor=0\nidentity=0\nrows=120'
+  idle="$rule"$'\n> Auto mode: edits & safe commands auto-approved (shift+tab to cycle)\n'"$rule"$'\n? for shortcuts                                                           auto · Gemini Neon · high'
+  draft="$rule"$'\n> hi\n'"$rule"$'\n                                                                       auto · Gemini Neon · high'
+  shell=$'16:06 cnife@CNifeHome /home/cnife/tmp\n%'
+  busy="$rule"$'\n> Auto mode: edits & safe commands auto-approved (shift+tab to cycle)\n'"$rule"$'\nesc to cancel                                                             auto · Gemini Neon · high'
+  [ "$(fm_composer_classify_screen "$caps" "$idle")" = empty ] \
+    || fail "agy 1.6.1 idle frame must read empty"
+  [ "$(fm_composer_classify_screen "$caps" "$draft")" = pending ] \
+    || fail "agy 1.6.1 draft frame must read pending"
+  [ "$(fm_composer_classify_screen "$caps" "$shell")" = unknown ] \
+    || fail "agy's exited login shell must stay unknown"
+  [ "$(fm_composer_classify_screen "$caps" "$busy")" = unknown ] \
+    || fail "agy's busy frame must stay unknown, never empty"
+  printf '%s\n' "$busy" | fm_busy_agy_tail_busy \
+    || fail "the busy frame must carry the agy busy signature"
+  printf '%s\n' "$idle" | fm_busy_agy_tail_busy \
+    && fail "the idle frame must not carry the agy busy signature" || true
+  pass "agy 1.6.1 composer frames: idle empty, draft pending, busy and shell unknown"
+}
+
+test_agy_1_6_1_composer_frames_match_hc_capture
 test_agy_ancestry_detects_the_native_command_name
 test_agy_ancestry_detects_the_antigravity_binary_and_sandbox_init
 test_agy_ancestry_detects_the_antigravity_command_name

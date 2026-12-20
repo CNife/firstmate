@@ -90,6 +90,14 @@
 #                different, self-proving thing: real claude 2.x draws exactly
 #                that (`─` rule, `❯`+NBSP, `─` rule), so the glyph inside the
 #                pair carries the shape and no identity is needed.
+#   agy-rules  - agy 1.6.1 draws a `>` composer row between two solid `─`
+#                rules, with its status bar directly under the closing rule
+#                ending in ` · <low|medium|high>`. The status bar's
+#                `? for shortcuts` marks an empty composer, `esc to cancel`
+#                marks a busy turn (never a composer verdict), and a draft is
+#                text after `>` once the idle hint has gone. Only this whole
+#                shape is recognized; a bare `>` row (a dead shell) stays
+#                unknown.
 #
 # THE COMPOSER FOOTER ZONE (task firstmate-doorbell-vals-pending-p1): a
 # harness draws its own furniture BELOW the composer - a user statusLine, a
@@ -2411,9 +2419,71 @@ _fm_composer_hermes_state() {  # <screen> <styled>
     }'
 }
 
+_fm_composer_agy_verdict() {  # <plain-screen> <cursor-row>
+  local plain=$1 cy=${2:-} open close first last status content='' row raw trimmed tail_row
+  [ "$FM_COMPOSER_SCAN_PI_PAIR_FOUND" = 1 ] || return 1
+  [ "$FM_COMPOSER_SCAN_PI_PAIR_VALID" = 1 ] || return 1
+  open=$FM_COMPOSER_SCAN_PI_OPEN
+  close=$FM_COMPOSER_SCAN_PI_CLOSE
+  first=$((open + 1))
+  last=$((close - 1))
+  [ "$first" -le "$last" ] || return 1
+  raw=$(_fm_composer_screen_row "$first" "$plain")
+  trimmed=$raw
+  fm_composer_normalize_trim_var trimmed
+  case "$trimmed" in '>'*) ;; *) return 1 ;; esac
+  if [ -n "$cy" ] && { [ "$cy" -lt "$first" ] || [ "$cy" -gt "$last" ]; }; then
+    return 1
+  fi
+  row=$first
+  while [ "$row" -le "$last" ]; do
+    raw=$(_fm_composer_screen_row "$row" "$plain")
+    trimmed=$raw
+    fm_composer_normalize_trim_var trimmed
+    [ -n "$trimmed" ] || return 1
+    fm_composer_row_has_edge "$trimmed" && return 1
+    if [ "$row" -eq "$first" ]; then
+      content=${trimmed#>}
+    else
+      content="${content}${content:+ }${trimmed}"
+    fi
+    row=$((row + 1))
+  done
+  status=$(_fm_composer_screen_row "$((close + 1))" "$plain")
+  fm_composer_normalize_trim_var status
+  [ -n "$status" ] || return 1
+  case "$status" in *'esc to cancel'*) return 1 ;; esac
+  case "$status" in
+    *' · low'|*' · medium'|*' · high') ;;
+    *) return 1 ;;
+  esac
+  while IFS= read -r tail_row; do
+    fm_composer_normalize_trim_var tail_row
+    [ -z "$tail_row" ] || return 1
+  done <<EOF
+$(printf '%s\n' "$plain" | sed -n "$((close + 3)),\$p")
+EOF
+  case "$plain" in *'Do you trust the contents of this project?'*) return 1 ;; esac
+  fm_composer_normalize_trim_var content
+  case "$status" in
+    *'? for shortcuts'*)
+      case "$content" in
+        ''|*'(shift+tab to cycle)'*) printf 'empty' ;;
+        *) printf 'unknown' ;;
+      esac
+      ;;
+    '')
+      printf 'unknown'
+      ;;
+    *) printf 'pending' ;;
+  esac
+  return 0
+}
+
 fm_composer_classify_screen() {  # <caps> <screen> [cursor_row] [identity]
   local caps=$1 screen=$2 cy=${3:-} identity=${4:-}
   local styled=0 cursor=0 has_identity=0 cortex_proven=0 cortex_ask=0 kv plain dialog=
+  local agy_verdict
   plain=$(printf '%s\n' "$screen" | fm_composer_strip_ansi)
   if _fm_composer_dialog_candidate "$plain"; then
     dialog=$(_fm_composer_plain_blocking_dialog "$plain") || dialog=
@@ -2460,6 +2530,10 @@ EOF
     return
   fi
   _fm_composer_scan_screen "$plain" "$cy" '' "$cortex_proven"
+  if [ -z "$dialog" ] && agy_verdict=$(_fm_composer_agy_verdict "$plain" "$cy"); then
+    printf '%s' "$agy_verdict"
+    return 0
+  fi
   # The lazy Cortex identity pass: only a caller that asked for it
   # (cortex=ask), has not yet supplied an identity, and sees a titled rounded
   # glyph box as its selected shape needs the probe; every other read keeps

@@ -648,7 +648,7 @@ fm_backend_hc_kill() {  # <target> [unused] [expected-label]
 # finished terminal is `missing`. A kept terminal can have a fresh shell at
 # the same address, so classify a live terminal from its foreground process.
 fm_backend_hc_agent_state() {  # <target>
-  local json rc fields state name argv0 args pid class
+  local json rc fields state name argv0 args pid class group_rc
   fm_backend_hc_parse_target "${1:-}" || { printf 'unreadable'; return 0; }
   json=$(fm_backend_hc_get "$1")
   rc=$?
@@ -675,24 +675,48 @@ EOF
   # of the same foreground process group, which is what tmux reads too. A shell
   # wrapper waiting on the harness is such a launcher, so a shell is only dead
   # once its group holds no harness.
-  fm_backend_hc_group_has_agent "$pid" && { printf 'alive'; return 0; }
-  [ "$class" != shell ] || { printf 'dead'; return 0; }
+  group_rc=0
+  fm_backend_hc_group_has_agent "$pid" || group_rc=$?
+  case "$group_rc" in
+    0) printf 'alive'; return 0 ;;
+    1) [ "$class" != shell ] || { printf 'dead'; return 0; } ;;
+  esac
   printf 'ambiguous'
 }
 
 # fm_backend_hc_group_has_agent: whether any other process in <pid>'s process
-# group classifies as a harness. Positive evidence only.
+# group classifies as a harness. Returns 0 on positive evidence, 1 when the
+# group is readable and holds none, and 2 when the group cannot be read.
 fm_backend_hc_group_has_agent() {  # <pid>
-  local pid=$1 pgid member mpgid comm args
-  case "$pid" in ''|*[!0123456789]*) return 1 ;; esac
-  pgid=$(LC_ALL=C ps -o pgid= -p "$pid" 2>/dev/null | tr -d ' ') || return 1
-  [ -n "$pgid" ] || return 1
+  local pid=$1 pgid member mpgid comm args ps_out
+  case "$pid" in ''|*[!0123456789]*) return 2 ;; esac
+  pgid=$(LC_ALL=C ps -o pgid= -p "$pid" 2>/dev/null | tr -d ' ') || return 2
+  [ -n "$pgid" ] || return 2
+  ps_out=$(LC_ALL=C ps -A -o pid=,pgid=,comm= 2>/dev/null) || return 2
   while read -r member mpgid comm; do
     [ "$mpgid" = "$pgid" ] && [ "$member" != "$pid" ] || continue
-    args=$(LC_ALL=C ps -o args= -p "$member" 2>/dev/null) || continue
+    args=$(LC_ALL=C ps -o args= -p "$member" 2>/dev/null) || return 2
     [ "$(fm_agent_process_classify "$comm" "${args%% *}" "$args" "$member")" = agent ] && return 0
   done <<EOF
-$(LC_ALL=C ps -A -o pid=,pgid=,comm= 2>/dev/null)
+$ps_out
 EOF
   return 1
+}
+
+# fm_backend_hc_endpoint_absence_recheck: the control plane's absence proof
+# (bin/fm-control-lib.sh's fm_control_endpoint_absence_verdict owns the
+# argument). Every read is scoped to the recorded terminal's own session and
+# address, so an unreachable core cannot be mistaken for a removed terminal.
+# A structured not_found (exit 3) or a finished terminal proves it gone; a
+# live terminal is classified from its foreground process and group; an
+# unreachable core or unparseable response stays unproven.
+fm_backend_hc_endpoint_absence_recheck() {  # <target>
+  local target=${1:-}
+  fm_backend_hc_parse_target "$target" || { printf 'unproven'; return 0; }
+  case "$(fm_backend_hc_agent_state "$target")" in
+    missing) printf 'gone' ;;
+    alive) printf 'alive' ;;
+    dead) printf 'dead' ;;
+    *) printf 'unproven' ;;
+  esac
 }

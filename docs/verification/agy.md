@@ -8,7 +8,7 @@ The skill tree rooted at [`.agents/skills/harness-adapters/SKILL.md`](../../.age
 | Field | Value |
 |---|---|
 | Version | `agy 1.2.0`; the send-confirmation timing below was re-measured on `agy 1.2.1` (2026-09-12) |
-| Verified | 2026-09-10 |
+| Verified | 2026-09-10; composer frames and status bars re-measured on `agy 1.6.1` (2026-12-20) |
 | Binary | `/home/andpod/.local/bin/agy`, an ELF 64-bit Go-compiled single executable |
 | Platform | Linux x64 (Arch, kernel 7.2.3) |
 | macOS process name | `agy 1.5.20` on macOS arm64 (2026-12-02): `/opt/homebrew/bin/agy` launches a process that `ps -axo pid,comm` reports as `antigravity`; nothing else in this record was re-verified on macOS |
@@ -202,14 +202,25 @@ Herdr tracks agy natively (`antigravity-cli` integration, detected as `agent=agy
 The tmux adapter classifies the anchored process names `agy` and `antigravity` as `agent` through the shared name vocabulary in `bin/fm-agent-process-lib.sh`, the muse/omp precedent for short bare-word names; `exe` reads as `agent` only with the argv[0] evidence above.
 agy is included in the session-lock name vocabulary in `bin/fm-session-lock-lib.sh` (`FM_HARNESS_RE` and `FM_HARNESS_NAMES`), recognizing an agy ancestor process as a verified session-lock holder.
 
-## Composer: unknown by design
+## Composer: positive separator-frame proof
 
-Byte-level capture of the idle pane shows a bare unstyled `>` between two full-width `─` rules, with an unstyled `? for shortcuts` cell and a dim (`SGR 2`) model cell in the status row below.
-The shared classifier reads that bare `>` as `unknown` under the dead-shell rule, never `empty`.
-Steering still confirms delivery: the Herdr submit core leads with the native `idle`-to-`working` transition, which agy performs, and the delivery footer regex covers the tmux path.
+Measured on `agy 1.6.1` through an isolated `hc` lab terminal (`bin/fm-hc-lab.sh`), `hc read --lines 0` renders the idle pane as:
+
+```text
+────────────────────────... (full-width solid rule)
+> Auto mode: edits & safe commands auto-approved (shift+tab to cycle)
+────────────────────────... (full-width solid rule)
+? for shortcuts                                                           auto · Gemini Neon · high
+```
+
+Typing an unsubmitted draft drops `? for shortcuts` from the left of the status row while the right-hand `<mode> · <model> · <effort>` status stays; a cleared composer returns to bare `>` with `? for shortcuts`.
+Exiting agy leaves a plain login shell frame with no rules or status bar, and a bare `>` without the complete frame stays `unknown` under the dead-shell rule.
+A busy turn replaces the left status text with `esc to cancel` and carries a spinner line; that frame is never a composer verdict.
+The shared classifier in `bin/fm-composer-lib.sh` recognizes only the complete shape (two solid rules around a `>` row plus the right-hand ` · low|medium|high` status anchor as the last non-blank row, no blocking dialog, no `esc to cancel`): idle reads `empty` and typed text reads `pending`; a stale frame above newer screen content stays `unknown`.
+`tests/fm-composer-lib.test.sh` and `tests/fm-agy-harness.test.sh` pin the captured idle, draft, busy, trust-dialog, and exited-shell frames.
+Delivery still confirms through the Herdr submit core's native `idle`-to-`working` transition and the delivery footer regex on the tmux path.
 agy renders the busy footer late for that confirm loop - about 1.5 s after Enter for a short steer and 4-5 s for a realistic longer brief, measured live on `agy 1.2.1` (2026-09-12) against the shared budget's 3 x 0.4 s - so `bin/fm-send.sh` gives agy typed targets a longer default submit-confirm budget (20 retries, about 8 s at the default cadence); an explicit `FM_SEND_RETRIES` still wins and every other harness keeps the shared 3-retry default.
 `tests/fm-send-agy-confirm.test.sh` pins the raised default and `tests/fm-agy-harness.test.sh` pins the Herdr transition path.
-This is the cursor precedent, not a gap to patch in shared code.
 
 ## Supervised task: spawn, steer, relaunch, and exit through the new path
 

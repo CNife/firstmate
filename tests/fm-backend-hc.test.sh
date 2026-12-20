@@ -578,10 +578,12 @@ test_agent_state_classifies_foreground_and_absence() {
   write_terminal "$D" t4 live fm-a1 "$tag" node node
   write_terminal "$D" t5 live fm-a1 "$tag" "" ""
   printf '1\n' > "$D/t6.exit"
+  write_terminal "$D" t8 live fm-a1 "$tag" zsh /bin/zsh
+  jq 'del(.foreground.pid)' "$D/t8.json" > "$D/t8.tmp" && mv "$D/t8.tmp" "$D/t8.json"
   # shellcheck disable=SC2016 # the inner shell expands it
-  out=$(hc_shell 'for a in t1 t2 t3 t4 t5 t6 t7; do printf "%s=%s " $a "$(fm_backend_agent_state hc fmtest:$a)"; done')
-  assert_equals "$out" "t1=alive t2=dead t3=missing t4=ambiguous t5=unreadable t6=unreadable t7=missing " \
-    "agent_state over claude, shell, finished, other, no foreground, core error, not found"
+  out=$(hc_shell 'for a in t1 t2 t3 t4 t5 t6 t7 t8; do printf "%s=%s " $a "$(fm_backend_agent_state hc fmtest:$a)"; done')
+  assert_equals "$out" "t1=alive t2=dead t3=missing t4=ambiguous t5=unreadable t6=unreadable t7=missing t8=ambiguous " \
+    "agent_state over claude, shell, finished, other, no foreground, core error, not found, and an unreadable foreground process group"
   pass "hc: agent_state maps foreground, finished, not_found and core errors onto the shared vocabulary"
 }
 
@@ -644,6 +646,53 @@ test_capture_and_current_path_read_the_recorded_terminal() {
   assert_contains "$(cat "$D/log")" $'read\x1f--lines\x1f40\x1ft1' "capture asks for the requested history"
   assert_contains "$(cat "$D/log")" $'read\x1f--lines\x1f0\x1ft1' "visible capture reads the screen only"
   pass "hc: capture, visible capture, and current path read the recorded terminal"
+}
+
+test_endpoint_absence_recheck_proves_gone_and_live_classes() {
+  local tag out
+  setup_case absence
+  tag=$(hometag_of)
+  write_terminal "$D" t1 live fm-a1 "$tag" claude claude
+  write_terminal "$D" t2 live fm-a1 "$tag" zsh /bin/zsh
+  write_terminal "$D" t3 finished fm-a1 "$tag" "" ""
+  # t4 has no record at all, so the fake answers exit 3 (not_found).
+  printf 'broken\n' > "$D/t5.json"
+  printf '2\n' > "$D/t6.exit"
+  # shellcheck disable=SC2016 # the inner shell expands it
+  out=$(hc_shell '. "'"$FM_TEST_ROOT"'/bin/fm-control-lib.sh"
+for a in t1 t2 t3 t4 t5 t6; do
+printf "%s=%s " "$a" "$(fm_backend_hc_endpoint_absence_recheck fmtest:$a)"
+done')
+  assert_equals "$out" "t1=alive t2=dead t3=gone t4=gone t5=unproven t6=unproven " \
+    "absence recheck must prove gone from not_found/finished, classify live, and leave errors unproven"
+  out=$(hc_shell '. "'"$FM_TEST_ROOT"'/bin/fm-control-lib.sh"
+fm_control_endpoint_absence_verdict hc fmtest:t1
+fm_control_endpoint_absence_verdict hc fmtest:t4')
+  assert_contains "$out" $'alive\t' "the control verdict must report a live terminal as alive"
+  assert_contains "$out" $'gone\t' "the control verdict must report a missing terminal as gone"
+  : > "$D/log"
+  hc_shell 'HC_SESSION=ambient fm_backend_hc_endpoint_absence_recheck fmtest:t1' >/dev/null
+  assert_contains "$(cat "$D/log")" 'HC_SESSION=fmtest ' "absence recheck must address the recorded session, never the ambient one"
+  pass "hc: endpoint absence recheck proves gone only from not_found/finished and binds the recorded session"
+}
+
+test_hc_busy_classification_trusts_only_working_native() {
+  local tag out state
+  setup_case busy
+  tag=$(hometag_of)
+  state="$D/state"
+  mkdir -p "$state"
+  write_terminal "$D" t1 live fm-a1 "$tag" claude claude
+  jq '.status = {state: "working"}' "$D/t1.json" > "$D/t1.tmp" && mv "$D/t1.tmp" "$D/t1.json"
+  # shellcheck disable=SC2016 # the inner shell expands it
+  out=$(hc_shell '. "'"$FM_TEST_ROOT"'/bin/fm-busy-lib.sh"
+fm_busy_classify hc fmtest:t1 claude a1 "'"$state"'"')
+  assert_equals "$out" "busy hc-native" "hc status.state=working must classify busy hc-native"
+  jq '.status = {state: "idle"}' "$D/t1.json" > "$D/t1.tmp" && mv "$D/t1.tmp" "$D/t1.json"
+  out=$(hc_shell '. "'"$FM_TEST_ROOT"'/bin/fm-busy-lib.sh"
+fm_busy_classify hc fmtest:t1 agy a1 "'"$state"'"')
+  assert_equals "$out" "unknown agy-regex" "native idle must fall through, never classify idle"
+  pass "hc: busy classification trusts only hc status.state=working as hc-native"
 }
 
 test_endpoint_validation_binds_hc_meta() {
@@ -822,6 +871,8 @@ fm_test_run \
   test_kill_proves_the_terminal_is_gone \
   test_kill_refuses_another_tasks_terminal \
   test_capture_and_current_path_read_the_recorded_terminal \
+  test_endpoint_absence_recheck_proves_gone_and_live_classes \
+  test_hc_busy_classification_trusts_only_working_native \
   test_endpoint_validation_binds_hc_meta \
   test_container_ensure_gates_binary_version_and_generation \
   test_send_text_submit_confirms_through_send_wait \

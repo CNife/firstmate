@@ -212,12 +212,12 @@
 #      backend's pane busy state, then the resolved status declaration
 #      when its verb maps to a recognized run-state. Decision-only events such as
 #      `resolved` never become current state or detail. With config/done-head-latch
-#      set, a Codex pane, which is unverified by design, stays unknown except
-#      that a ship `done:` the named-head gate accepts reads done from the
-#      status log and latches a local-only head.
+#      set, a Codex or agy pane, whose busy state cannot read idle, stays
+#      unknown except that a ship `done:` the named-head gate accepts reads
+#      done from the status log and latches a local-only head.
 #   5. Missing meta or torn-down worktree: report unknown · none. If no run is
 #      attributed to this crew, a dead endpoint also reports unknown · none rather
-#      than trusting a stale status log. On tmux, herdr, and rex, which own a
+#      than trusting a stale status log. On tmux, herdr, rex, t3code, and hc, which own a
 #      recovery-grade classifier, only its positive death evidence reads as gone
 #      (the endpoint is authoritatively absent, or its pane holds no agent); an
 #      endpoint that merely failed to answer reports unknown · none as
@@ -226,7 +226,7 @@
 #      capture as gone. The fallback's own comment owns the per-verdict rules.
 #
 # Read-only apart from bin/fm-dod-lib.sh's local-only done-head latch, which
-# runs only for a Codex pane when config/done-head-latch is set. Always
+# runs only for a Codex or agy pane when config/done-head-latch is set. Always
 # exits 0 on a successful read regardless of state; exit 2 only on a usage
 # error (no id).
 set -u
@@ -1572,7 +1572,7 @@ fi
 # liveness, so a finished-but-pane-closed crew never reaches here. Down here there
 # is no run to consult, so only positive evidence that the target is gone may
 # read as death - a backend that failed to answer is unknown, never death, for
-# the classifier-backed backends (tmux, herdr, rex, and t3code) - and every death-class
+# the classifier-backed backends (tmux, herdr, rex, t3code, and hc) - and every death-class
 # verdict reports unknown rather than trusting a possibly-stale status log as
 # the current state.
 [ -n "$BACKEND_TARGET" ] || emit unknown none "no backend target recorded"
@@ -1642,14 +1642,17 @@ if [ "$KIND" != secondmate ]; then
       # unknown pane verdict stops here, exactly as before.
       if [ -e "${FM_CONFIG_OVERRIDE:-$FM_HOME/config}/done-head-latch" ]; then
         # Codex is unclassified by design (bin/fm-busy-lib.sh's Codex
-        # negotiation), so its pane can never read idle. A ship done: needs no
-        # pane verdict: the named-head gate proves it on its own and latches a
-        # local-only head. Only a claim that gate proves reads done, naming the
-        # unverified pane; any other line keeps the unknown pane reading.
+        # negotiation), and agy's rendered-tail fallback reads unknown when its
+        # busy footer is absent, so neither pane can read idle. A ship done:
+        # needs no pane verdict: the named-head gate proves it on its own and
+        # latches a local-only head. Only a claim that gate proves reads done,
+        # naming the unverified pane; any other line keeps the unknown pane
+        # reading.
         # The pane cannot show a worker that resumed after done:, so the claim
         # is judged only while the worktree is clean and the done: line is
         # still the log's last line; otherwise nothing is gated or latched.
-        if [ "$BUSY_VERDICT" = "unknown codex-unverified" ] \
+        if { [ "$BUSY_VERDICT" = "unknown codex-unverified" ] \
+            || [ "$BUSY_VERDICT" = "unknown agy-regex" ]; } \
           && fm_dod_should_gate_ship_done "$KIND" "$(meta_value mode)" "$LOG_LINE"; then
           if [ -n "$(git -C "$WT" status --porcelain 2>/dev/null)" ] \
             || [ "$(awk 'NF { l = $0 } END { print l }' "$LOG" 2>/dev/null)" != "$LOG_LINE" ]; then

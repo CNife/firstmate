@@ -2769,6 +2769,89 @@ test_other_unclassified_harnesses_keep_unknown_done() {
   pass "other harnesses without an idle verdict keep their unknown reading"
 }
 
+agy_local_only_case() {  # <name> <id> <status-line> -> echoes case dir
+  codex_local_only_case "$1" "$2" agy "$3"
+}
+
+test_agy_local_only_done_latches_head() {
+  reset_fakes
+  local d sha out
+  d=$(agy_local_only_case agy-done agydone 'done: ready in branch fm/agydone')
+  sha=$(git -C "$d/wt" rev-parse HEAD)
+  out=$(run_crew_state "$d" agydone)
+  assert_contains "$out" "state: done" "a proven agy local-only done must read done"
+  assert_contains "$out" "source: status-log" "the agy done verdict comes from the status log"
+  assert_contains "$out" "harness state unavailable (unknown agy-regex)" \
+    "the agy pane must still be named unverified"
+  [ "$(grep '^local_done_head=' "$d/state/agydone.meta")" = "local_done_head=$sha" ] \
+    || fail "a proven agy local-only done must latch its head: $(cat "$d/state/agydone.meta")"
+  FM_STATE_OVERRIDE="$d/state" FM_ROOT_OVERRIDE="$d" bash -c \
+    '. "$1/bin/fm-dod-lib.sh"; [ "$(fm_dod_local_done_head "$2")" = "$3" ]' \
+    _ "$ROOT" "$d/state/agydone.meta" "$sha" \
+    || fail "the latched agy head must be the one the landing guard reads"
+  pass "a proven agy local-only done reads done and latches its head"
+}
+
+test_agy_done_without_switch_stays_unknown() {
+  reset_fakes
+  local d out
+  d=$(agy_local_only_case agy-off agyoff 'done: ready in branch fm/agyoff')
+  rm -f "$d/config/done-head-latch"
+  out=$(run_crew_state "$d" agyoff)
+  assert_contains "$out" "state: unknown" "without config/done-head-latch an agy done stays unknown"
+  assert_contains "$out" "source: pane" "without the switch the agy pane source remains"
+  assert_contains "$out" "harness state unavailable (unknown agy-regex)" \
+    "without the switch an agy pane stays unverified"
+  ! grep -q '^local_done_head=' "$d/state/agyoff.meta" \
+    || fail "without the switch no agy head may be latched"
+  pass "without config/done-head-latch an agy done stays unknown and latches nothing"
+}
+
+test_agy_unproven_done_stays_unknown() {
+  reset_fakes
+  local d out
+  d=$(agy_local_only_case agy-unproven agyunproven 'done: ready in branch fm/agyunproven')
+  make_repo_on_branch "$d/proj" main
+  fm_write_meta "$d/state/agyunproven.meta" "window=fm:fm-agyunproven" "worktree=$d/wt" \
+    "project=$d/proj" "kind=ship" "mode=local-only" "harness=agy"
+  out=$(run_crew_state "$d" agyunproven)
+  assert_contains "$out" "state: unknown" "an unproven agy done must not read done"
+  assert_contains "$out" "source: pane" "an unproven agy done keeps the pane source"
+  assert_contains "$out" "done claim refused: named head" "the refusal reason is named"
+  ! grep -q '^local_done_head=' "$d/state/agyunproven.meta" \
+    || fail "an unproven agy done must not latch a head"
+  pass "an unproven agy done stays unknown and names the refusal"
+}
+
+test_agy_resumed_after_done_stays_unknown() {
+  reset_fakes
+  local d sha out
+  d=$(agy_local_only_case agy-resumed agyresumed 'done: ready in branch fm/agyresumed')
+  sha=$(git -C "$d/wt" rev-parse HEAD)
+  printf 'edit in progress\n' > "$d/wt/new-file.txt"
+  out=$(run_crew_state "$d" agyresumed)
+  assert_contains "$out" "state: unknown" "a dirty agy tree after done: must not read done"
+  assert_contains "$out" "source: pane" "a dirty agy tree keeps the pane source"
+  assert_contains "$out" "work resumed after done" "a dirty agy tree names the resumed work"
+  ! grep -q '^local_done_head=' "$d/state/agyresumed.meta" \
+    || fail "a dirty agy tree must not latch a head"
+
+  rm -f "$d/wt/new-file.txt"
+  out=$(run_crew_state "$d" agyresumed)
+  assert_contains "$out" "state: done" "a clean agy tree with done: last reads done"
+  [ "$(grep '^local_done_head=' "$d/state/agyresumed.meta")" = "local_done_head=$sha" ] \
+    || fail "a clean agy tree must latch its head: $(cat "$d/state/agyresumed.meta")"
+
+  d=$(agy_local_only_case agy-newer agynewer 'done: ready in branch fm/agynewer')
+  printf 'picking the review notes back up\n' >> "$d/state/agynewer.status"
+  out=$(run_crew_state "$d" agynewer)
+  assert_contains "$out" "state: unknown" "a status line newer than done: must not read done"
+  assert_contains "$out" "work resumed after done" "a newer status line names the resumed work"
+  ! grep -q '^local_done_head=' "$d/state/agynewer.meta" \
+    || fail "a newer status line must not latch a head"
+  pass "an agy worker that resumed after done: stays unknown and latches nothing"
+}
+
 # Fleet snapshot hands crew-state a captured meta copy outside state/. The
 # poll's merge marker stays in the live state dir, so a squash-merged PR whose
 # branch fleet sync pruned still reads done there.
@@ -7073,6 +7156,10 @@ test_codex_unfinished_records_no_head
 test_codex_unproven_done_stays_unknown
 test_codex_resumed_after_done_stays_unknown
 test_codex_unreadable_pane_still_reports_unreachable
+test_agy_local_only_done_latches_head
+test_agy_done_without_switch_stays_unknown
+test_agy_unproven_done_stays_unknown
+test_agy_resumed_after_done_stays_unknown
 test_other_unclassified_harnesses_keep_unknown_done
 test_merged_pr_reads_done_under_captured_meta
 test_no_mistakes_prevalidation_done_stays_done
