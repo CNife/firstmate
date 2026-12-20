@@ -939,9 +939,9 @@ test_backend_capability_table_matches_prior_name_lists() {
       case "$cap" in
         visible-capture) yes_list="tmux herdr zellij rex tern hc" ;;
         push) yes_list="herdr rex t3code" ;;
-        state-verified) yes_list="tmux herdr rex t3code" ;;
+        state-verified) yes_list="tmux herdr rex t3code hc" ;;
         exit) yes_list="tmux herdr zellij orca cmux paseo rex tern hc" ;;
-        relaunch) yes_list="tmux herdr rex" ;;
+        relaunch) yes_list="tmux herdr rex hc" ;;
         secondmate) yes_list="tmux herdr zellij rex t3code" ;;
         remote-secondmate) yes_list="herdr rex" ;;
         supervisor) yes_list="tmux herdr rex t3code" ;;

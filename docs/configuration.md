@@ -926,15 +926,15 @@ With it present, the watcher's native push path checks that a surviving task rec
 A live task's window still alarms.
 The flag is a home-local preference and is not inherited by secondmate homes.
 
-## Codex done head latch (config/done-head-latch)
+## Unverified-pane done head latch (config/done-head-latch)
 
-The optional local, gitignored `config/done-head-latch` presence flag opts this home into letting a finished Codex ship reach the named-head done gate.
-It is off by default: with the file absent, a Codex pane, which is unverified by design, keeps reading unknown and `bin/fm-crew-state.sh` records nothing, as before.
-With the flag present, when the pane verdict is `unknown codex-unverified` and the current status is a ship `done:`, the reading uses the same named-head gate as an idle pane.
+The optional local, gitignored `config/done-head-latch` presence flag opts this home into letting a finished Codex or agy ship reach the named-head done gate.
+It is off by default: with the file absent, a Codex pane (unverified by design) and an agy pane (whose busy rendered-tail fallback reads `unknown agy-regex` when the busy footer is absent) keep reading unknown and `bin/fm-crew-state.sh` records nothing, as before.
+With it present, when the pane verdict is `unknown codex-unverified` or `unknown agy-regex` and the current status is a ship `done:`, the reading uses the same named-head gate as an idle pane.
 An accepted claim reads done from the status log and names the unverified pane.
 A refused claim stays unknown and carries the refusal reason.
 For local-only work, this gate uses the [local readiness pin and revision approval rules](../bin/fm-dod-lib.sh).
-Because the Codex pane cannot show whether the worker resumed after its `done:`, the gate runs only while the worker's worktree is clean and the `done:` line is still the status log's last line.
+Because neither pane can show whether the worker resumed after its `done:`, the gate runs only while the worker's worktree is clean and the `done:` line is still the status log's last line.
 A dirty tree or a newer status line keeps the pane reading unknown with the reason `work resumed after done`, runs no gate, and latches nothing.
 The residual: a worker that is only thinking, without touching files or writing a status line, is indistinguishable from a finished one.
 Every other line, an unreadable endpoint, and every other harness are unchanged.
