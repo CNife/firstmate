@@ -1768,6 +1768,7 @@ T3CODE_PROJECT_ID=
 T3CODE_MODEL_SELECTION=
 HERDR_LEASED=0
 HC_KEEP_LEASED=0
+HC_REBIND_ABORT_TARGET=
 HERDR_PROJECTION_ABORT_CLEANUP=0
 HERDR_PROJECTION_ABORT_SESSION=
 HERDR_PROJECTION_ABORT_TASK_PANE=
@@ -2083,6 +2084,15 @@ spawn_abort_cleanup() {
       SPAWN_ENDPOINT_CLOSED=1
     else
       echo "warning: $WT stays leased to $ID after the failed spawn; inspect the copy and close any kept terminal for $W before returning the slot" >&2
+    fi
+  fi
+  if [ "$status" -ne 0 ] && [ -n "${HC_REBIND_ABORT_TARGET:-}" ]; then
+    local hc_rebind_abort_target=$HC_REBIND_ABORT_TARGET
+    HC_REBIND_ABORT_TARGET=
+    if fm_backend_kill hc "$hc_rebind_abort_target" "" "$W" 2>/dev/null; then
+      SPAWN_ENDPOINT_CLOSED=1
+    else
+      echo "warning: could not close re-created hc terminal $hc_rebind_abort_target after the failed relaunch of $ID; close it by hand before retrying" >&2
     fi
   fi
   # A spawn that aborts after claiming its slot but before its record survives
@@ -2734,6 +2744,13 @@ if [ "$RELAUNCH" -eq 1 ]; then
     FM_REX_TASK_WINDOW_ID=$(fm_meta_get "$RELAUNCH_META" rex_window_id)
     FM_REX_TASK_BLOCK_ID=$(fm_meta_get "$RELAUNCH_META" rex_block_id)
     FM_REX_TASK_SERVER=$(fm_meta_get "$RELAUNCH_META" rex_server)
+  fi
+  if [ "$BACKEND" = hc ]; then
+    HC_SES=$(fm_meta_get "$RELAUNCH_META" hc_session)
+    HC_TERMINAL=$(fm_meta_get "$RELAUNCH_META" hc_terminal)
+    if [ "$(fm_meta_get "$RELAUNCH_META" hc_keep)" = 1 ]; then
+      HC_KEEP_LEASED=1
+    fi
   fi
   # With no explicit harness, a relaunch reuses the harness already recorded
   # for this task. It must NOT fall through to the fresh-spawn config
@@ -5244,6 +5261,35 @@ EOF
     T=$(fm_backend_rex_target "$FM_REX_TASK_SESSION_ID" "$FM_REX_TASK_BLOCK_ID")
     SES=${T%%:*}
     WT_TARGET=$T
+  elif [ "$BACKEND" = hc ]; then
+    # The recorded terminal is gone: re-create one in the SAME recorded hc
+    # session and worktree, never the ambient HC_SESSION. A kept terminal is
+    # recreated with --keep so the record's retention posture survives.
+    fm_backend_hc_atom_valid "$HC_SES" || {
+      echo "error: task $ID has no valid recorded hc session; refusing to re-create its terminal" >&2
+      exit 1
+    }
+    [ "$HC_SES" = "${RELAUNCH_TARGET%%:*}" ] || {
+      echo "error: task $ID's recorded hc session '$HC_SES' does not match its recorded endpoint $RELAUNCH_TARGET; refusing to drift to another session" >&2
+      exit 1
+    }
+    HC_REBIND_SES=$(HC_SESSION="$HC_SES" FM_HC_KEEP_TASKS="$HC_KEEP_LEASED" fm_backend_hc_container_ensure) || {
+      echo "error: task $ID's recorded hc session '$HC_SES' could not be reached; refusing to re-create its terminal elsewhere" >&2
+      exit 1
+    }
+    [ "$HC_REBIND_SES" = "$HC_SES" ] || {
+      echo "error: hc container ensure selected session '$HC_REBIND_SES' instead of recorded '$HC_SES'; refusing to rebind" >&2
+      exit 1
+    }
+    HC_TERMINAL=$(HC_SESSION="$HC_SES" FM_HC_KEEP_TASKS="$HC_KEEP_LEASED" \
+      fm_backend_hc_create_task "$HC_SES" "$W" "$WT" "$PROJ_ABS") || {
+      echo "error: task $ID's terminal could not be re-created in its recorded hc session '$HC_SES'" >&2
+      exit 1
+    }
+    HC_REBIND_ABORT_TARGET="$HC_SES:$HC_TERMINAL"
+    T="$HC_SES:$HC_TERMINAL"
+    SES=$HC_SES
+    WT_TARGET=$T
   else
     # The recorded endpoint is authoritatively gone, so there is nothing to
     # adopt: create ONE fresh endpoint for the same task, opened directly in the
@@ -7655,7 +7701,7 @@ SPAWN_META_PATH=$SPAWN_META_TMP
 preserve_relaunch_meta() {
   awk -F= '
     BEGIN {
-      split("window endpoint_task_id worktree project harness hermes_profile hermes_home kind mode yolo branch tasktmp base_branch upstream_consent closes forge backup_remote backup_prefix model effort opencode_version abacusai_version account account_provider omp_profile busy_gen spawn_gen approval_mode traceparent backend herdr_session herdr_workspace_id herdr_tab_id herdr_pane_id zellij_session zellij_tab_id zellij_pane_id orca_worktree_id terminal cmux_workspace_id cmux_surface_id paseo_terminal_id paseo_workspace_id rex_server rex_session_id rex_window_id rex_block_id t3_thread_id t3_project_id tern_session_id tern_tab_id tern_block_id hc_session hc_terminal home projects control_relaunch_tx polytoken_session polytoken_port polytoken_credential claude_session_id", keys, " ")
+      split("window endpoint_task_id worktree project harness hermes_profile hermes_home kind mode yolo branch tasktmp base_branch upstream_consent closes forge backup_remote backup_prefix model effort opencode_version abacusai_version account account_provider omp_profile busy_gen spawn_gen approval_mode traceparent backend herdr_session herdr_workspace_id herdr_tab_id herdr_pane_id zellij_session zellij_tab_id zellij_pane_id orca_worktree_id terminal cmux_workspace_id cmux_surface_id paseo_terminal_id paseo_workspace_id rex_server rex_session_id rex_window_id rex_block_id t3_thread_id t3_project_id tern_session_id tern_tab_id tern_block_id hc_session hc_terminal hc_keep home projects control_relaunch_tx polytoken_session polytoken_port polytoken_credential claude_session_id", keys, " ")
       for (i in keys) owned[keys[i]] = 1
     }
     !($1 in owned)
@@ -7840,6 +7886,7 @@ if [ "$RELAUNCH" -eq 1 ]; then
   fi
   RELAUNCH_REPLACEMENT_PENDING=0
   SPAWN_META_PUBLISH_STARTED=0
+  HC_REBIND_ABORT_TARGET=
   SPAWN_META_TMP=
 fi
 # A dispatch or relaunch keeps the per-task meta lock through launch delivery.
