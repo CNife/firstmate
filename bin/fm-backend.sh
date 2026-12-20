@@ -610,7 +610,7 @@ fm_backend_capability() {  # <backend> <cap>
       ;;
     hc)
       cap_visible_capture=yes cap_push=no cap_keys='Escape Enter C-c C-u'
-      cap_state_verified=no cap_exit=yes cap_relaunch=no
+      cap_state_verified=yes cap_exit=yes cap_relaunch=yes
       cap_secondmate=no cap_remote_secondmate=no cap_supervisor=yes
       cap_required_tools='hc jq treehouse'
       ;;

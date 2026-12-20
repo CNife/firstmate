@@ -158,7 +158,11 @@ Firstmate never names a space, and the app calls an unnamed space after its firs
 | Current path | `hc get`, the foreground process's `cwd` |
 | Busy state | `hc get`, native `status.state` (`working` is busy) |
 | Agent state | `hc get`, the foreground process and its process group, through the shared classifier |
+| Absence proof | Re-read the recorded terminal's own session: exit 3 (`not_found`) or `state` `finished` is gone; a live terminal is classified from its foreground process and process group |
 | Close | `hc kill`, then `hc rm`, then `hc get` must answer not found |
+
+hc is a recovery-grade backend: `exit` and `relaunch` are available, and a missing terminal is proven gone on its recorded session before either acts.
+A relaunch re-creates a gone terminal in that same recorded session and worktree, keeping `hc_keep=1` when the record carried it.
 
 ## Limits
 
