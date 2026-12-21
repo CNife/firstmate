@@ -17,6 +17,7 @@ set -u
 
 # shellcheck source=tests/fixtures.sh
 . "$(dirname "${BASH_SOURCE[0]}")/fixtures.sh"
+export FM_WORKPLACE_PROVIDER=treehouse
 
 TMP_ROOT=$(fm_test_tmproot fm-live-gate)
 BIN="$TMP_ROOT/bin"

@@ -10,6 +10,7 @@
 set -u
 # shellcheck source=tests/fixtures.sh
 . "$(dirname "${BASH_SOURCE[0]}")/fixtures.sh"
+export FM_WORKPLACE_PROVIDER=treehouse
 fm_live_gate opt-in FM_CORTEX_SIGNALS_LIVE cortex tmux jq
 CORTEX_BIN=$(command -v cortex)
 REAL_TMUX=$(command -v tmux)

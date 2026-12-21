@@ -167,6 +167,8 @@
 . "$(d=${BASH_SOURCE[0]%/*}; [ "$d" != "${BASH_SOURCE[0]}" ] || d=.; cd "${d:-/}" && pwd)/fm-brief-heading-lib.sh"
 # shellcheck source=bin/fm-external-review-lib.sh
 . "$(d=${BASH_SOURCE[0]%/*}; [ "$d" != "${BASH_SOURCE[0]}" ] || d=.; cd "${d:-/}" && pwd)/fm-external-review-lib.sh"
+# shellcheck source=bin/fm-workplace-lib.sh
+. "$(d=${BASH_SOURCE[0]%/*}; [ "$d" != "${BASH_SOURCE[0]}" ] || d=.; cd "${d:-/}" && pwd)/fm-workplace-lib.sh"
 
 fm_brief_worker_role() {  # <state-dir> <task-id> <code-root>
   local state=$1 task_id=$2 root=$3
@@ -319,7 +321,7 @@ fm_base_branch_valid() {  # <base> <mode> <forge> <caller>
 fm_brief_base_branches() {  # <brief>
   awk '
     setup && sub(/^Base branch: /, "") { print; n++ }
-    { setup = /^You are in a disposable git worktree of .*, at a detached HEAD on a clean copy of its base branch\.$/ }
+    { setup = /^You are in a disposable (git worktree|OVNFS checkout) of .*, (at a detached HEAD )?on a clean copy of its base branch\.$/ }
     END { exit !n }
   ' "$1"
 }
@@ -1379,6 +1381,33 @@ fm_dod_accept_ship_done() {  # <kind> <mode> <worktree> <project> <line> [<state
     printf '%s\n' "named head could not be resolved"
     return 1
   }
+  if [ "$mode" = local-only ] && [ -n "$meta" ] \
+    && [ "$(fm_workplace_provider_for_meta "$meta")" = ovnfs ]; then
+    local ovn_branch ovn_wt ovn_id ovn_ref ovn_head
+    ovn_branch=$(fm_dod_meta_value "$meta" branch)
+    ovn_wt=$(fm_dod_meta_value "$meta" worktree)
+    ovn_id=${id:-}
+    if [ -z "$ovn_branch" ] || [ -z "$ovn_wt" ] || [ -z "$ovn_id" ]; then
+      printf '%s\n' "named head could not be verified: ovnfs task record missing branch, worktree, or id"
+      return 1
+    fi
+    if ! fm_workplace_fetch_branch "$meta" "$project" "$ovn_branch" "$sha"; then
+      printf '%s\n' "named head could not be fetched from the ovnfs checkout branch $ovn_branch"
+      return 1
+    fi
+    ovn_ref=$(fm_workplace_tracking_ref "$ovn_id")
+    ovn_head=$(git -C "$wt" rev-parse --verify HEAD 2>/dev/null) || {
+      fm_workplace_cleanup_tracking_ref "$project" "$ovn_id"
+      printf '%s\n' "named head could not be resolved from the ovnfs checkout"
+      return 1
+    }
+    if [ "$ovn_head" != "$sha" ] \
+      || [ "$(git -C "$project" rev-parse --verify --quiet "$ovn_ref^{commit}" 2>/dev/null)" != "$ovn_head" ]; then
+      fm_workplace_cleanup_tracking_ref "$project" "$ovn_id"
+      printf '%s\n' "named head $sha does not match the ovnfs checkout HEAD ($ovn_head) and fetched branch $ovn_branch; refusing"
+      return 1
+    fi
+  fi
   gerrit=0
   [ -n "$url" ] && fm_pr_url_parse "$url" && [ "$FM_PR_PROVIDER" = gerrit ] && gerrit=1
   if [ "$gerrit" = 0 ] && fm_dod_note_reports_published_change "$(status_line_note "$line")"; then
