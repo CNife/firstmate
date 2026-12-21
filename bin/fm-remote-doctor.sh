@@ -98,6 +98,8 @@ FM_ROOT="${FM_ROOT_OVERRIDE:-$(CDPATH='' cd "$SCRIPT_DIR/.." && pwd -P)}"
 . "$SCRIPT_DIR/fm-tasks-axi-lib.sh"
 # shellcheck source=bin/fm-remote-herdr-owner-lib.sh
 . "$SCRIPT_DIR/fm-remote-herdr-owner-lib.sh"
+# shellcheck source=bin/fm-workplace-lib.sh
+. "$SCRIPT_DIR/fm-workplace-lib.sh"
 # shellcheck source=bin/fm-remote-herdr-identity-lib.sh
 . "$SCRIPT_DIR/fm-remote-herdr-identity-lib.sh"
 # The shared remote toolchain plus the selected backend's CLI; the backend slot
@@ -164,9 +166,11 @@ if [ "$DOCTOR_BACKEND" = any ]; then
   fi
 fi
 case "$DOCTOR_BACKEND" in
-  herdr | rex) REQUIRED_TOOLS=(git jq "$DOCTOR_BACKEND" tasks-axi treehouse) ;;
-  *) REQUIRED_TOOLS=(git jq backend tasks-axi treehouse) ;;
+  herdr | rex) REQUIRED_TOOLS=(git jq "$DOCTOR_BACKEND" tasks-axi) ;;
+  *) REQUIRED_TOOLS=(git jq backend tasks-axi) ;;
 esac
+WORKPLACE_PROVIDER=$(fm_workplace_provider) || exit 1
+REQUIRED_TOOLS+=("$WORKPLACE_PROVIDER")
 if [ "$DOCTOR_BACKEND" = herdr ] && [ "$MODE" != worker-tool-probe ]; then
   fm_remote_herdr_identity "$FM_ROOT" \
     || { printf 'error: no SHA-256 tool resolves to name the Herdr session for code root %s\n' "$FM_ROOT" >&2; exit 1; }
@@ -629,7 +633,7 @@ report_required_tools_from_worker() {
     fact=${line#required }
     name=${fact%%=*}
     value=${fact#*=}
-    case "$name" in git | jq | herdr | rex | backend | tasks-axi | treehouse | harness) ;; *) valid=0; continue ;; esac
+    case "$name" in git | jq | herdr | rex | backend | tasks-axi | treehouse | ovnfs | harness) ;; *) valid=0; continue ;; esac
     case "$seen" in *" $name "*) valid=0; continue ;; esac
     seen="$seen$name "
     count=$((count + 1))

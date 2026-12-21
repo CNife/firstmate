@@ -74,6 +74,8 @@ FM_BACKEND_DEFAULT_ROOT="$(cd "$FM_BACKEND_LIB_DIR/.." && pwd)"
 FM_ROOT="${FM_ROOT_OVERRIDE:-${FM_ROOT:-$FM_BACKEND_DEFAULT_ROOT}}"
 FM_HOME="${FM_HOME:-${FM_ROOT_OVERRIDE:-$FM_ROOT}}"
 FM_BACKEND_CONFIG_DIR="${FM_CONFIG_OVERRIDE:-$FM_HOME/config}"
+# shellcheck source=bin/fm-workplace-lib.sh
+. "$FM_BACKEND_LIB_DIR/fm-workplace-lib.sh"
 
 # Verified backend adapters. Extend only after a backend gets its own
 # bin/backends/<name>.sh and empirical verification, mirroring AGENTS.md
@@ -552,7 +554,7 @@ fm_backend_validate_spawn() {  # <name>
 fm_backend_capability() {  # <backend> <cap>
   local backend=${1-} cap=${2-} kind answer
   local cap_visible_capture cap_push cap_keys cap_state_verified cap_exit cap_relaunch
-  local cap_secondmate cap_remote_secondmate cap_supervisor cap_required_tools
+  local cap_secondmate cap_remote_secondmate cap_supervisor cap_required_tools cap_workplace_provider
   case "$backend" in
     tmux)
       cap_visible_capture=yes cap_push=no cap_keys='Escape Enter C-c C-u'
@@ -619,6 +621,14 @@ fm_backend_capability() {  # <backend> <cap>
       return 1
       ;;
   esac
+  if [ "$cap" = required-tools ]; then
+    case " $cap_required_tools " in
+      *' treehouse '*)
+        cap_workplace_provider=$(fm_workplace_provider) || return 1
+        cap_required_tools=${cap_required_tools/treehouse/$cap_workplace_provider}
+        ;;
+    esac
+  fi
   case "$cap" in
     visible-capture) kind=flag answer=$cap_visible_capture ;;
     push) kind=flag answer=$cap_push ;;

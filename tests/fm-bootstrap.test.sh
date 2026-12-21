@@ -27,6 +27,7 @@ set -u
 
 # shellcheck source=tests/lib.sh disable=SC1091
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
+export FM_WORKPLACE_PROVIDER=treehouse
 
 BASE_PATH=${FM_TEST_BASE_PATH:-/usr/bin:/bin:/usr/sbin:/sbin}
 TMP_ROOT=$(fm_test_tmproot fm-bootstrap-tests)
@@ -610,6 +611,36 @@ older no-mistakes patch reports an upgrade^no-mistakes version v1.45.4 (fake)^ou
 unparseable no-mistakes version reports an upgrade^no-mistakes development build^outdated^unparseable
 ROWS
   pass "bootstrap separates an absent no-mistakes from one below its version floor"
+}
+
+test_ovnfs_provider_bootstrap_contract() {
+  local case_dir home fakebin base out ovnfs_fake
+  case_dir="$TMP_ROOT/ovnfs-bootstrap"
+  home="$case_dir/home"
+  mkdir -p "$home/config"
+  printf 'manual\n' > "$home/config/backlog-backend"
+  fakebin=$(make_fake_toolchain "$case_dir")
+  base=$(fm_test_base_path_sans "$BASE_PATH" ovnfs)
+  out=$(env -u FM_WORKPLACE_PROVIDER PATH="$fakebin:$base" FM_HOME="$home" FM_ROOT_OVERRIDE="$home" \
+    FM_FAKE_TREEHOUSE_LEASE_HELP=1 "$ROOT/bin/fm-bootstrap.sh")
+  assert_contains "$out" "MISSING: ovnfs (install: install ovnfs through its distribution and ensure the ovnfs daemon is running)" \
+    "default ovnfs provider did not report the missing ovnfs tool"
+  assert_not_contains "$out" "MISSING: treehouse" "default ovnfs provider must not require treehouse"
+  ovnfs_fake="$case_dir/fake-ovnfs"
+  mkdir -p "$ovnfs_fake"
+  cat > "$ovnfs_fake/ovnfs" <<'SH'
+#!/usr/bin/env bash
+printf '%s\n' "${FM_FAKE_OVNFS_VERSION:-ovnfs v0.13.0 go1.27.3 linux/amd64}"
+SH
+  chmod +x "$ovnfs_fake/ovnfs"
+  out=$(env -u FM_WORKPLACE_PROVIDER PATH="$ovnfs_fake:$fakebin:$base" FM_HOME="$home" FM_ROOT_OVERRIDE="$home" \
+    FM_FAKE_OVNFS_VERSION='ovnfs v0.12.0 go1.27.3 linux/amd64' FM_FAKE_TREEHOUSE_LEASE_HELP=1 "$ROOT/bin/fm-bootstrap.sh")
+  assert_contains "$out" "OUTDATED: ovnfs (installed: 0.12.0; requires 0.13.0; upgrade: upgrade ovnfs through its distribution)" \
+    "outdated ovnfs version was not reported"
+  out=$(env -u FM_WORKPLACE_PROVIDER PATH="$ovnfs_fake:$fakebin:$base" FM_HOME="$home" FM_ROOT_OVERRIDE="$home" \
+    FM_FAKE_TREEHOUSE_LEASE_HELP=1 "$ROOT/bin/fm-bootstrap.sh")
+  [ -z "$out" ] || fail "compatible ovnfs bootstrap was not silent: $out"
+  pass "bootstrap requires the default ovnfs provider and reports its version floor"
 }
 
 test_treehouse_min_version() {
@@ -1998,6 +2029,7 @@ test_record_hygiene_bounds_backlog_read
 test_record_hygiene_absent_flag_is_inert
 test_record_hygiene_watcher_absent_flag_is_inert
 test_bootstrap_reporting
+test_ovnfs_provider_bootstrap_contract
 test_treehouse_pool_report_is_read_only_and_classifies_pools
 test_treehouse_pool_report_skips_secondmate_duplicate_clone
 test_treehouse_pool_report_needs_its_flag
