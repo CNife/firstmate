@@ -1774,6 +1774,8 @@ HC_REBIND_ABORT_TARGET=
 SPAWN_WORKPLACE_PROVIDER=
 WORKPLACE_ID=
 WORKPLACE_CREATED=0
+SECOND_MATE_WORKPLACE_PROVIDER=
+SECOND_MATE_WORKPLACE_ID=
 HERDR_PROJECTION_ABORT_CLEANUP=0
 HERDR_PROJECTION_ABORT_SESSION=
 HERDR_PROJECTION_ABORT_TASK_PANE=
@@ -4506,6 +4508,14 @@ if [ "$KIND" = secondmate ]; then
     SECONDMATE_PROJECTS=$SECONDMATE_REGISTRY_MATCH_PROJECTS
   fi
   WT="$PROJ_ABS"
+  fm_workplace_validate_home "$FM_ROOT" "$PROJ_ABS" "$ID" "$PROJ_ABS/state/.workplace-id" "$STATE/$ID.meta" || {
+    echo "error: secondmate $ID home $PROJ_ABS failed OVNFS home instance validation; refusing to start" >&2
+    exit 1
+  }
+  SECOND_MATE_WORKPLACE_PROVIDER=$(fm_workplace_provider_for_path "$PROJ_ABS") || exit 1
+  if [ "$SECOND_MATE_WORKPLACE_PROVIDER" = ovnfs ]; then
+    SECOND_MATE_WORKPLACE_ID=$(fm_workplace_required_id "$PROJ_ABS/state/.workplace-id" "secondmate home $PROJ_ABS") || exit 1
+  fi
   # Local-HEAD sync: before launch, fast-forward this secondmate's worktree to the
   # PRIMARY checkout's current default-branch commit, so a freshly spawned or
   # recovery-respawned secondmate always runs the primary's version (AGENTS.md
@@ -4573,9 +4583,9 @@ if [ "$RELAUNCH" -eq 1 ]; then
     fi
   fi
 elif [ "$KIND" = secondmate ]; then
-  SPAWN_WORKPLACE_PROVIDER=$(fm_workplace_provider_for_path "$PROJ_ABS") || exit 1
+  SPAWN_WORKPLACE_PROVIDER=$SECOND_MATE_WORKPLACE_PROVIDER
   if [ "$SPAWN_WORKPLACE_PROVIDER" = ovnfs ]; then
-    WORKPLACE_ID=$(fm_workplace_required_id "$PROJ_ABS/state/.workplace-id" "secondmate home $PROJ_ABS") || exit 1
+    WORKPLACE_ID=$SECOND_MATE_WORKPLACE_ID
   fi
 else
   if [ "${BACKEND:-}" = orca ]; then

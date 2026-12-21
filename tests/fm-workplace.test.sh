@@ -1,11 +1,12 @@
 #!/usr/bin/env bash
+# shellcheck disable=SC2016 # single-quoted snippets expand their positional parameters in the child shell
 set -u
 
+# shellcheck source=tests/fixtures.sh
 . "$(dirname "${BASH_SOURCE[0]}")/fixtures.sh"
 
 TMP_ROOT=$(fm_test_tmproot fm-workplace)
 LIB="$ROOT/bin/fm-workplace-lib.sh"
-SPAWN="$ROOT/bin/fm-spawn.sh"
 TEARDOWN="$ROOT/bin/fm-teardown.sh"
 MERGE_LOCAL="$ROOT/bin/fm-merge-local.sh"
 
@@ -154,7 +155,7 @@ test_provider_resolution() {
 }
 
 test_ovnfs_failures_do_not_fall_back() {
-  local case_dir home fakebin now path out rc calls
+  local case_dir home fakebin now path out rc
   case_dir="$TMP_ROOT/ovnfs-fail"
   home="$case_dir/home"
   mkdir -p "$home/config" "$case_dir/fake" "$case_dir/state" "$case_dir/root"
@@ -219,6 +220,13 @@ test_branch_flow_and_import() {
   [ "$(sed -n 's/^local_done_head=//p' "$home/state/t1.meta")" = "$sha" ] || fail "done gate did not record local_done_head"
   [ -z "$(git -C "$project" rev-parse --verify --quiet "refs/heads/fm/t1^{commit}" || true)" ] || fail "done gate created the project task branch before merge"
   [ "$(git -C "$project" rev-parse --verify "refs/remotes/ovnfs/t1^{commit}")" = "$sha" ] || fail "done gate did not fetch the branch into refs/remotes/ovnfs/t1"
+  fm_write_meta "$home/state/t-other.meta" \
+    "kind=ship" "mode=local-only" "branch=fm/t1" "worktree=$wt" "project=$project"
+  rc=0
+  out=$(FM_HOME="$home" FM_CONFIG_OVERRIDE="$home/config" PATH="$fakebin:$PATH" \
+    /usr/bin/bash -c '. "$1"; fm_dod_accept_ship_done ship local-only "$2" "$3" "done [at=1797780000]: ready in branch fm/t1" "$4" t-other "$5"' \
+    _ "$ROOT/bin/fm-dod-lib.sh" "$wt" "$project" "$home/state" "$home/state/t-other.meta" 2>&1) || rc=$?
+  expect_code 1 "$rc" "another task must not use the temporary OVNFS tracking ref as delivery evidence"
   FM_HOME="$home" FM_CONFIG_OVERRIDE="$home/config" PATH="$fakebin:$PATH" \
     /usr/bin/bash -c '. "$1"; fm_workplace_import_local_branch "$2" fm/t1 "$3"' _ "$LIB" "$project" "$sha"
   [ "$(git -C "$project" rev-parse "refs/heads/fm/t1^{commit}")" = "$sha" ] || fail "import did not create refs/heads/fm/t1"
@@ -359,6 +367,7 @@ test_spawn_done_merge_teardown() {
   state_file="$FAKE_OVNFS_STATE/checkouts.json"
   jq '.checkouts[0].id = "REPLACED-ID"' "$state_file" > "$state_file.tmp"
   mv "$state_file.tmp" "$state_file"
+  printf 'lock\n' > "$wt/.git/index.lock"
   rc=0
   out=$(FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" FM_DATA_OVERRIDE="$home/data" FM_CONFIG_OVERRIDE="$home/config" \
     FM_PROJECTS_OVERRIDE="$home/projects" FM_ROOT_OVERRIDE="$ROOT" PATH="$fakebin:$PATH" \
@@ -366,6 +375,8 @@ test_spawn_done_merge_teardown() {
   expect_code 1 "$rc" "teardown must refuse a replaced instance id"
   assert_contains "$out" "refusing to release" "replaced instance id teardown refusal did not explain itself"
   [ -d "$wt" ] || fail "teardown with replaced instance id removed the checkout"
+  [ -e "$wt/.git/index.lock" ] || fail "teardown modified the replaced checkout before validating its instance id"
+  rm -f "$wt/.git/index.lock"
   jq '.checkouts[0].id = "INST-fullflow-1"' "$state_file" > "$state_file.tmp"
   mv "$state_file.tmp" "$state_file"
   out=$(FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" FM_DATA_OVERRIDE="$home/data" FM_CONFIG_OVERRIDE="$home/config" \
@@ -443,7 +454,7 @@ test_treehouse_explicit_provider() {
 }
 
 test_secondmate_home_seed_records_instance_id() {
-  local case_dir root parent fakebin state rootdir home out marker
+  local case_dir root parent fakebin state rootdir home out marker marker_id db
   case_dir="$TMP_ROOT/home-seed"
   root="$case_dir/root"
   parent="$case_dir/parent"
@@ -460,8 +471,8 @@ test_secondmate_home_seed_records_instance_id() {
   make_fake_ovnfs "$fakebin"
   FM_HOME="$parent" FM_ROOT_OVERRIDE="$root" "$root/bin/fm-brief.sh" mate-ovnfs --secondmate --no-projects >/dev/null
   sed -i 's/^{TASK}$/home seed scope/' "$parent/data/mate-ovnfs/brief.md"
-  out=$(FAKE_OVNFS_STATE="$state" FAKE_OVNFS_ROOT="$rootdir" FM_HOME="$parent" FM_ROOT_OVERRIDE="$root" \
-    FM_WORKPLACE_PROVIDER= PATH="$fakebin:$PATH" "$ROOT/bin/fm-home-seed.sh" mate-ovnfs - --no-projects 2>&1) \
+  out=$(env -u FM_WORKPLACE_PROVIDER FAKE_OVNFS_STATE="$state" FAKE_OVNFS_ROOT="$rootdir" FM_HOME="$parent" FM_ROOT_OVERRIDE="$root" \
+    PATH="$fakebin:$PATH" "$ROOT/bin/fm-home-seed.sh" mate-ovnfs - --no-projects 2>&1) \
     || fail "OVNFS secondmate home seed failed: $out"
   home=$(printf '%s\n' "$out" | sed -n 's/^home=//p' | head -n 1)
   [ -n "$home" ] && [ -d "$home" ] || fail "seed did not report an OVNFS home: $out"
@@ -470,10 +481,24 @@ test_secondmate_home_seed_records_instance_id() {
   [ -f "$marker" ] || fail "seed did not write state/.workplace-id"
   assert_grep 'workplace_id=INST-mate-ovnfs-' "$marker" "seed marker did not record the OVNFS instance id"
   assert_grep '- mate-ovnfs -' "$parent/data/secondmates.md" "seed did not register the OVNFS secondmate"
+  marker_id=$(FAKE_OVNFS_STATE="$state" FAKE_OVNFS_ROOT="$rootdir" FM_HOME="$parent" FM_CONFIG_OVERRIDE="$parent/config" PATH="$fakebin:$PATH" \
+    /usr/bin/bash -c '. "$1"; fm_workplace_required_id "$2" marker' _ "$LIB" "$marker")
+  fm_write_meta "$parent/state/mate-ovnfs.meta" \
+    "kind=secondmate" "workplace=ovnfs" "workplace_id=$marker_id"
+  FAKE_OVNFS_STATE="$state" FAKE_OVNFS_ROOT="$rootdir" FM_HOME="$parent" FM_CONFIG_OVERRIDE="$parent/config" PATH="$fakebin:$PATH" \
+    /usr/bin/bash -c '. "$1"; fm_workplace_validate_home "$2" "$3" mate-ovnfs "$4" "$5"' _ "$LIB" "$root" "$home" "$marker" "$parent/state/mate-ovnfs.meta" \
+    || fail "seeded secondmate home failed its recorded instance ownership check"
+  db="$state/checkouts.json"
+  jq '.checkouts[0].id = "REPLACED-ID"' "$db" > "$db.tmp" && mv "$db.tmp" "$db"
+  if FAKE_OVNFS_STATE="$state" FAKE_OVNFS_ROOT="$rootdir" FM_HOME="$parent" FM_CONFIG_OVERRIDE="$parent/config" PATH="$fakebin:$PATH" \
+    /usr/bin/bash -c '. "$1"; fm_workplace_validate_home "$2" "$3" mate-ovnfs "$4" "$5"' _ "$LIB" "$root" "$home" "$marker" "$parent/state/mate-ovnfs.meta" >/dev/null 2>&1; then
+    fail "replaced secondmate home instance was accepted"
+  fi
+  jq --arg id "$marker_id" '.checkouts[0].id = $id' "$db" > "$db.tmp" && mv "$db.tmp" "$db"
   rm -f "$marker"
-  if FM_HOME="$home" FM_CONFIG_OVERRIDE="$home/config" PATH="$fakebin:$PATH" \
-    /usr/bin/bash -c '. "$1"; shift; fm_workplace_required_id "$@"' _ "$LIB" "$marker" "firstmate home test" >/dev/null 2>&1; then
-    fail "missing secondmate workplace marker was accepted"
+  if FAKE_OVNFS_STATE="$state" FAKE_OVNFS_ROOT="$rootdir" FM_HOME="$parent" FM_CONFIG_OVERRIDE="$parent/config" PATH="$fakebin:$PATH" \
+    /usr/bin/bash -c '. "$1"; fm_workplace_validate_home "$2" "$3" mate-ovnfs "$4" "$5"' _ "$LIB" "$root" "$home" "$marker" "$parent/state/mate-ovnfs.meta" >/dev/null 2>&1; then
+    fail "missing secondmate home workplace marker was accepted"
   fi
   pass "OVNFS secondmate home seed records and validates its instance id marker"
 }
