@@ -1,7 +1,7 @@
 # tern runtime backend
 
 tern is an experimental Stencil Tern session-provider backend.
-It provides task sessions, tabs, and blocks while Treehouse continues to provide git worktrees.
+It provides task sessions, tabs, and blocks while the selected workplace provider (`ovnfs` by default, or `treehouse`) supplies git worktrees.
 [`configuration.md`](configuration.md#runtime-backend-configbackend--fm_backend) owns shared selection and metadata semantics.
 The adapter header in `bin/backends/tern.sh` owns design decisions and measured CLI facts; this page is the operator-facing mirror and must not contradict it.
 

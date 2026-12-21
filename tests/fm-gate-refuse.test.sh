@@ -36,6 +36,7 @@ set -u
 
 # shellcheck source=tests/fixtures.sh
 . "$(dirname "${BASH_SOURCE[0]}")/fixtures.sh"
+export FM_WORKPLACE_PROVIDER=treehouse
 
 GATE_LIB="$ROOT/bin/fm-gate-refuse-lib.sh"
 LABHOME="$ROOT/bin/fm-lab-home.sh"

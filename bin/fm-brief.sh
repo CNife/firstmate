@@ -756,11 +756,25 @@ IFS= read -r -d '' SHARED_NO_CD_RULE <<'EOF' || true
 EOF
 SHARED_NO_CD_RULE=${SHARED_NO_CD_RULE%$'\n'}
 
-if [ -n "$BASE_BRANCH" ]; then
-  SETUP_BASE="You are in a disposable git worktree of ${REPO:-the task repository}, at a detached HEAD on a clean copy of its base branch.
-Base branch: $BASE_BRANCH"
+if [ "$KIND" = ship ] || [ "$KIND" = scout ]; then
+  BRIEF_WORKPLACE_PROVIDER=$(fm_workplace_provider) || exit 1
 else
-  SETUP_BASE="You are in a disposable git worktree of ${REPO:-the task repository}, at a detached HEAD on a clean default branch."
+  BRIEF_WORKPLACE_PROVIDER=
+fi
+if [ "$BRIEF_WORKPLACE_PROVIDER" = ovnfs ]; then
+  if [ -n "$BASE_BRANCH" ]; then
+    SETUP_BASE="You are in a disposable OVNFS checkout of ${REPO:-the task repository}, on a clean copy of its base branch.
+Base branch: $BASE_BRANCH"
+  else
+    SETUP_BASE="You are in a disposable OVNFS checkout of ${REPO:-the task repository}, on a clean default branch."
+  fi
+else
+  if [ -n "$BASE_BRANCH" ]; then
+    SETUP_BASE="You are in a disposable git worktree of ${REPO:-the task repository}, at a detached HEAD on a clean copy of its base branch.
+Base branch: $BASE_BRANCH"
+  else
+    SETUP_BASE="You are in a disposable git worktree of ${REPO:-the task repository}, at a detached HEAD on a clean default branch."
+  fi
 fi
 
 if [ "$KIND" = scout ]; then
@@ -847,6 +861,11 @@ case "$MODE" in
 esac
 RULE1=$(fm_ship_rule_one "$MODE" "$ID" "$BRANCH" "$FORGE" "$BASE_BRANCH") || exit 1
 DOD=$(fm_dod_block "$MODE" "$ID" "$BRANCH" "$FORGE" "$BASE_BRANCH" "$UPSTREAM_CONSENT" "$PR_TEXT" "$CLOSES" "$DATA") || exit 1
+if [ "$BRIEF_WORKPLACE_PROVIDER" = ovnfs ]; then
+  BRANCH_SETUP_STEP="1. Work on your task branch \`$BRANCH_Q\`; it is already checked out at the task base commit.$SETUP2"
+else
+  BRANCH_SETUP_STEP="1. ${BRANCH_STEP_LEAD}reate your branch: \`git checkout -b $BRANCH_Q --\`$SETUP2"
+fi
 
 cat > "$BRIEF" <<EOF
 You are a crewmate: an autonomous worker agent managed by firstmate. Work on your own; do not wait for a human.${STATUS_FIRST_SHIP}
@@ -858,11 +877,11 @@ $HERDR_SECTION
 # Setup
 $SETUP_BASE
 
-**Verify isolation before anything else.** Run \`pwd -P\` and \`git rev-parse --show-toplevel\`; both must resolve to the disposable task worktree you were launched in, such as a treehouse pool path or an Orca-managed worktree, not the primary checkout firstmate operates from.
+**Verify isolation before anything else.** Run \`pwd -P\` and \`git rev-parse --show-toplevel\`; both must resolve to the disposable task worktree you were launched in, such as an OVNFS checkout, a treehouse pool path, or an Orca-managed worktree, not the primary checkout firstmate operates from.
 The path check is authoritative: \`git rev-parse --git-dir\` and \`git rev-parse --git-common-dir\` can help inspect the repo, but they do not prove you are outside the primary checkout.
 If the top-level path is the primary checkout or not the worktree you were launched in, STOP - do not branch or commit here - append \`blocked [at=<epoch>]: launched in primary checkout, not an isolated worktree\` to the status file and stop.
 
-1. ${BRANCH_STEP_LEAD}reate your branch: \`git checkout -b $BRANCH_Q --\`$SETUP2
+$BRANCH_SETUP_STEP
 
 # Rules
 $RULE1

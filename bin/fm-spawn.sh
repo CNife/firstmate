@@ -996,6 +996,8 @@ fi
 . "$SCRIPT_DIR/fm-ff-lib.sh"
 # shellcheck source=bin/fm-wake-lib.sh
 . "$SCRIPT_DIR/fm-wake-lib.sh"
+# shellcheck source=bin/fm-workplace-lib.sh
+. "$SCRIPT_DIR/fm-workplace-lib.sh"
 # shellcheck source=bin/fm-classify-lib.sh
 . "$SCRIPT_DIR/fm-classify-lib.sh"
 fm_backlog_directory_present "$STATE" "state directory" || {
@@ -1769,6 +1771,9 @@ T3CODE_MODEL_SELECTION=
 HERDR_LEASED=0
 HC_KEEP_LEASED=0
 HC_REBIND_ABORT_TARGET=
+SPAWN_WORKPLACE_PROVIDER=
+WORKPLACE_ID=
+WORKPLACE_CREATED=0
 HERDR_PROJECTION_ABORT_CLEANUP=0
 HERDR_PROJECTION_ABORT_SESSION=
 HERDR_PROJECTION_ABORT_TASK_PANE=
@@ -1949,7 +1954,12 @@ spawn_abort_cleanup() {
     T3CODE_HOME_ENV=0
     if [ "$T3CODE_LEASED" = 1 ]; then
       T3CODE_LEASED=0
+      WORKPLACE_CREATED=0
+    if [ "$SPAWN_WORKPLACE_PROVIDER" = ovnfs ]; then
+      echo "warning: the T3 thread launch for $ID did not report an outcome; the ovnfs checkout $WT stays in place until any thread T3 bound to it is found in T3 Code and archived, then release its recorded instance with bin/fm-workplace-lib.sh" >&2
+    else
       echo "warning: the T3 thread launch for $ID did not report an outcome; the leased worktree $WT stays leased until any thread T3 bound to it is found in T3 Code and archived, then run 'treehouse return --force $WT' from $PROJ_ABS" >&2
+    fi
     else
       echo "warning: the T3 thread launch for $ID did not report an outcome; find and archive any thread it left in T3 Code, then remove the $PROJ_ABS/config/t3code-token link this spawn added, before reusing its home" >&2
     fi
@@ -1959,9 +1969,14 @@ spawn_abort_cleanup() {
       T3CODE_HOME_ENV=0
       if [ "$T3CODE_LEASED" = 1 ]; then
         T3CODE_LEASED=0
+        WORKPLACE_CREATED=0
         local t3_env_files="$WT/.claude/settings.local.json"
         [ "$T3CODE_CLAUDE_CHANNEL_WRITTEN" != 1 ] || t3_env_files="$t3_env_files and $WT/CLAUDE.local.md"
-        echo "warning: could not stop and archive T3 thread $T for $ID, so the leased worktree $WT stays leased; archive the thread in T3 Code, undo the T3 environment this spawn wrote with '$SCRIPT_DIR/fm-t3code-codex-env.sh cleanup $WT' and by removing $t3_env_files, then run 'treehouse return --force $WT' from $PROJ_ABS" >&2
+        if [ "$SPAWN_WORKPLACE_PROVIDER" = ovnfs ]; then
+          echo "warning: could not stop and archive T3 thread $T for $ID, so the ovnfs checkout $WT stays in place; archive the thread in T3 Code and undo the T3 environment this spawn wrote with '$SCRIPT_DIR/fm-t3code-codex-env.sh cleanup $WT' and by removing $t3_env_files" >&2
+        else
+          echo "warning: could not stop and archive T3 thread $T for $ID, so the leased worktree $WT stays leased; archive the thread in T3 Code, undo the T3 environment this spawn wrote with '$SCRIPT_DIR/fm-t3code-codex-env.sh cleanup $WT' and by removing $t3_env_files, then run 'treehouse return --force $WT' from $PROJ_ABS" >&2
+        fi
       else
         echo "warning: could not stop and archive T3 thread $T for $ID; archive it in T3 Code, then remove the T3 environment this spawn wrote into $PROJ_ABS: run '$SCRIPT_DIR/fm-t3code-codex-env.sh cleanup $PROJ_ABS', remove the keys FM_T3CODE_ENV_KEYS lists, and FM_T3CODE_ENV_KEYS itself, from its .claude/settings.local.json, and remove its config/t3code-token link" >&2
       fi
@@ -1974,6 +1989,7 @@ spawn_abort_cleanup() {
   fi
   if [ "$T3CODE_LEASED" = 1 ] && [ -n "${WT:-}" ]; then
     T3CODE_LEASED=0
+    WORKPLACE_CREATED=0
     rm -f "$WT/.claude/settings.local.json" 2>/dev/null || true
     # Only a CLAUDE.local.md this spawn wrote: the channel install refuses one
     # already in the slot, and that one stays as found.
@@ -1981,10 +1997,20 @@ spawn_abort_cleanup() {
     if ! "$SCRIPT_DIR/fm-t3code-codex-env.sh" cleanup "$WT" \
       || [ -e "$WT/.claude/settings.local.json" ] \
       || { [ "$T3CODE_CLAUDE_CHANNEL_WRITTEN" = 1 ] && [ -e "$WT/CLAUDE.local.md" ]; }; then
-      echo "warning: could not remove the T3 environment files this spawn wrote into $WT for $ID, so it stays leased; remove them, then run 'treehouse return --force $WT' from $PROJ_ABS" >&2
+      if [ "$SPAWN_WORKPLACE_PROVIDER" = ovnfs ]; then
+        echo "warning: could not remove the T3 environment files this spawn wrote into $WT for $ID, so the ovnfs checkout stays in place; remove them, then release it through its recorded instance id" >&2
+      else
+        echo "warning: could not remove the T3 environment files this spawn wrote into $WT for $ID, so it stays leased; remove them, then run 'treehouse return --force $WT' from $PROJ_ABS" >&2
+      fi
     else
-      (cd "$PROJ_ABS" && treehouse return --force "$WT") >/dev/null 2>&1 \
-        || echo "warning: could not return the leased worktree $WT for $ID; run 'treehouse return --force $WT' from $PROJ_ABS" >&2
+      WORKPLACE_CREATED=0
+      if [ "$SPAWN_WORKPLACE_PROVIDER" = ovnfs ]; then
+        spawn_release_worktree_slot 0 >/dev/null 2>&1 \
+          || echo "warning: could not release the ovnfs checkout $WT for $ID; inspect it and release it only through its recorded instance id" >&2
+      else
+        (cd "$PROJ_ABS" && treehouse return --force "$WT") >/dev/null 2>&1 \
+          || echo "warning: could not return the leased worktree $WT for $ID; run 'treehouse return --force $WT' from $PROJ_ABS" >&2
+      fi
     fi
   fi
   if [ "$SPAWN_TASK_LOCK_HELD" = 1 ]; then
@@ -2059,14 +2085,24 @@ spawn_abort_cleanup() {
   if [ "$HERDR_LEASED" = 1 ] && [ "$status" -ne 0 ] && [ -n "${WT:-}" ] &&
     [ ! -e "$STATE/$ID.meta" ] && [ ! -L "$STATE/$ID.meta" ]; then
     HERDR_LEASED=0
-    local herdr_slot_status
+    WORKPLACE_CREATED=0
+    local herdr_slot_status herdr_release_ok=0
     if [ "$SPAWN_ENDPOINT_CLOSED" = 1 ] && fm_backend_herdr_endpoint_confirmed_gone "${T:-}" &&
       herdr_slot_status=$(git -C "$WT" status --porcelain --untracked-files=all 2>/dev/null) &&
-      [ -z "$herdr_slot_status" ] &&
-      (cd "$PROJ_ABS" && treehouse return --force "$WT") >/dev/null 2>&1; then
-      :
-    else
-      echo "warning: the worktree $WT stays leased to $ID after the failed spawn; once inspected, run 'treehouse return --force $WT' from $PROJ_ABS" >&2
+      [ -z "$herdr_slot_status" ]; then
+      if [ "$SPAWN_WORKPLACE_PROVIDER" = ovnfs ]; then
+        WORKPLACE_CREATED=0
+        spawn_release_worktree_slot 0 >/dev/null 2>&1 && herdr_release_ok=1
+      elif (cd "$PROJ_ABS" && treehouse return --force "$WT") >/dev/null 2>&1; then
+        herdr_release_ok=1
+      fi
+    fi
+    if [ "$herdr_release_ok" != 1 ]; then
+      if [ "$SPAWN_WORKPLACE_PROVIDER" = ovnfs ]; then
+        echo "warning: the ovnfs checkout $WT stays in place for $ID after the failed spawn; once inspected, release it only through its recorded instance id" >&2
+      else
+        echo "warning: the worktree $WT stays leased to $ID after the failed spawn; once inspected, run 'treehouse return --force $WT' from $PROJ_ABS" >&2
+      fi
     fi
   fi
   # A kept terminal can restart in the slot even after every process exits.
@@ -2075,15 +2111,40 @@ spawn_abort_cleanup() {
   # copy, and a failed create with no address can still have made a terminal.
   if [ "$HC_KEEP_LEASED" = 1 ] && [ "$status" -ne 0 ] &&
     [ ! -e "$STATE/$ID.meta" ] && [ ! -L "$STATE/$ID.meta" ]; then
-    local hc_slot_status
+    WORKPLACE_CREATED=0
+    local hc_slot_status hc_release_ok=0
     if [ -n "${T:-}" ] && fm_backend_hc_kill "$T" "" "$W" &&
       [ "$SPAWN_LAUNCH_SENT" = 0 ] &&
       hc_slot_status=$(git -C "$WT" status --porcelain --untracked-files=all 2>/dev/null) &&
-      [ -z "$hc_slot_status" ] &&
-      (cd "$PROJ_ABS" && spawn_treehouse return --force "$WT") >/dev/null 2>&1; then
-      SPAWN_ENDPOINT_CLOSED=1
-    else
-      echo "warning: $WT stays leased to $ID after the failed spawn; inspect the copy and close any kept terminal for $W before returning the slot" >&2
+      [ -z "$hc_slot_status" ]; then
+      if [ "$SPAWN_WORKPLACE_PROVIDER" = ovnfs ]; then
+        WORKPLACE_CREATED=0
+        spawn_release_worktree_slot 0 >/dev/null 2>&1 && hc_release_ok=1
+      elif (cd "$PROJ_ABS" && spawn_treehouse return --force "$WT") >/dev/null 2>&1; then
+        hc_release_ok=1
+      fi
+      [ "$hc_release_ok" != 1 ] || SPAWN_ENDPOINT_CLOSED=1
+    fi
+    if [ "$hc_release_ok" != 1 ]; then
+      if [ "$SPAWN_WORKPLACE_PROVIDER" = ovnfs ]; then
+        echo "warning: ovnfs checkout $WT stays in place for $ID after the failed spawn; inspect the copy and close any kept terminal for $W before releasing it" >&2
+      else
+        echo "warning: $WT stays leased to $ID after the failed spawn; inspect the copy and close any kept terminal for $W before returning the slot" >&2
+      fi
+    fi
+  fi
+  if [ "$WORKPLACE_CREATED" = 1 ] && [ "$SPAWN_WORKPLACE_PROVIDER" = ovnfs ] &&
+    [ "$status" -ne 0 ] && [ -n "${WT:-}" ] &&
+    [ ! -e "$STATE/$ID.meta" ] && [ ! -L "$STATE/$ID.meta" ]; then
+    WORKPLACE_CREATED=0
+    local workplace_clean_ok=0
+    if [ "$SPAWN_LAUNCH_SENT" = 0 ] &&
+      [ -z "$(git -C "$WT" status --porcelain --untracked-files=all 2>/dev/null)" ] \
+      && spawn_release_worktree_slot 0 >/dev/null 2>&1; then
+      workplace_clean_ok=1
+    fi
+    if [ "$workplace_clean_ok" != 1 ]; then
+      echo "warning: ovnfs checkout $WT stays in place for $ID after the failed spawn; inspect it and release it only through its recorded instance id" >&2
     fi
   fi
   if [ "$status" -ne 0 ] && [ -n "${HC_REBIND_ABORT_TARGET:-}" ]; then
@@ -2678,12 +2739,45 @@ if [ "$RELAUNCH" -eq 1 ]; then
   if [ "$KIND" = secondmate ]; then
     FIRSTMATE_HOME=$(fm_meta_get "$RELAUNCH_META" home)
     [ -n "$FIRSTMATE_HOME" ] || FIRSTMATE_HOME=$RELAUNCH_WT
+    if [ "$BACKEND" != orca ]; then
+      RELAUNCH_WORKPLACE_PROVIDER=$(fm_workplace_provider_for_meta "$RELAUNCH_META") || exit 1
+      if [ "$RELAUNCH_WORKPLACE_PROVIDER" = ovnfs ]; then
+        RELAUNCH_WORKPLACE_ID=$(fm_workplace_required_id "$RELAUNCH_META" "task $ID record") || exit 1
+        relaunch_marker_id=$(fm_workplace_required_id "$FIRSTMATE_HOME/state/.workplace-id" "secondmate home $FIRSTMATE_HOME") || exit 1
+        if [ "$relaunch_marker_id" != "$RELAUNCH_WORKPLACE_ID" ]; then
+          echo "error: task $ID workplace_id $RELAUNCH_WORKPLACE_ID does not match secondmate home marker $relaunch_marker_id; refusing to relaunch" >&2
+          exit 1
+        fi
+        fm_workplace_owns "$FM_ROOT" "$RELAUNCH_WT" "$ID" "$RELAUNCH_WORKPLACE_ID" ovnfs || {
+          echo "error: recorded secondmate home $RELAUNCH_WT is not the current ovnfs checkout owned by task $ID; refusing to relaunch" >&2
+          exit 1
+        }
+      fi
+    fi
   else
     PROJ=$(fm_meta_get "$RELAUNCH_META" project)
     [ -n "$PROJ" ] || {
       echo "error: task $ID has no recorded project; refusing to relaunch" >&2
       exit 1
     }
+    if [ "$BACKEND" != orca ]; then
+      RELAUNCH_WORKPLACE_PROVIDER=$(fm_workplace_provider_for_meta "$RELAUNCH_META") || exit 1
+      if [ "$RELAUNCH_WORKPLACE_PROVIDER" = ovnfs ]; then
+        RELAUNCH_WORKPLACE_ID=$(fm_workplace_required_id "$RELAUNCH_META" "task $ID record") || exit 1
+        relaunch_project_real=$(resolve_project_dir_arg "$PROJ" 2>/dev/null) || {
+          echo "error: task $ID's recorded project '$PROJ' cannot be resolved; refusing to relaunch" >&2
+          exit 1
+        }
+        relaunch_project_real=$(cd "$relaunch_project_real" 2>/dev/null && pwd -P) || {
+          echo "error: task $ID's recorded project '$PROJ' is missing; refusing to relaunch" >&2
+          exit 1
+        }
+        fm_workplace_owns "$relaunch_project_real" "$RELAUNCH_WT" "$ID" "$RELAUNCH_WORKPLACE_ID" ovnfs || {
+          echo "error: recorded worktree $RELAUNCH_WT is not the current ovnfs checkout owned by task $ID; refusing to relaunch" >&2
+          exit 1
+        }
+      fi
+    fi
     # A worker must come back in its own disposable worktree, never in a
     # primary home or the recorded project repository's primary checkout:
     # refuse rather than fall back to wherever the restored pane happens to
@@ -2793,6 +2887,29 @@ spawn_treehouse() {
   else
     treehouse "$@"
   fi
+}
+
+spawn_release_worktree_slot() { # <force>
+  local force=${1:-0} provider=${SPAWN_WORKPLACE_PROVIDER:-}
+  [ -n "$provider" ] || provider=$(fm_workplace_provider_for_path "$WT" 2>/dev/null || printf 'treehouse\n')
+  case "$provider" in
+    ovnfs)
+      if [ -z "${WORKPLACE_ID:-}" ] && [ -n "${PROJ_ABS:-}" ] && [ -n "${WT:-}" ]; then
+        WORKPLACE_ID=$(fm_workplace_instance_id "$PROJ_ABS" "$ID" "$WT" 2>/dev/null || true)
+      fi
+      if [ -z "${WORKPLACE_ID:-}" ]; then
+        echo "warning: ovnfs checkout ${WT:-unknown} for $ID has no readable instance id; leaving it in place" >&2
+        return 1
+      fi
+      fm_workplace_release "$PROJ_ABS" "$WT" "$ID" "$force" "$WORKPLACE_ID" ovnfs
+      ;;
+    treehouse)
+      ( cd "$PROJ_ABS" && spawn_treehouse return --force "$WT" ) >/dev/null 2>&1
+      ;;
+    *)
+      return 1
+      ;;
+  esac
 }
 
 shell_quote() {
@@ -4446,6 +4563,37 @@ else
   WT=""
   BRIEF="$DATA/$ID/brief.md"
 fi
+if [ "$RELAUNCH" -eq 1 ]; then
+  if [ "${BACKEND:-}" = orca ]; then
+    SPAWN_WORKPLACE_PROVIDER=treehouse
+  else
+    SPAWN_WORKPLACE_PROVIDER=$RELAUNCH_WORKPLACE_PROVIDER
+    if [ "$SPAWN_WORKPLACE_PROVIDER" = ovnfs ]; then
+      WORKPLACE_ID=$RELAUNCH_WORKPLACE_ID
+    fi
+  fi
+elif [ "$KIND" = secondmate ]; then
+  SPAWN_WORKPLACE_PROVIDER=$(fm_workplace_provider_for_path "$PROJ_ABS") || exit 1
+  if [ "$SPAWN_WORKPLACE_PROVIDER" = ovnfs ]; then
+    WORKPLACE_ID=$(fm_workplace_required_id "$PROJ_ABS/state/.workplace-id" "secondmate home $PROJ_ABS") || exit 1
+  fi
+else
+  if [ "${BACKEND:-}" = orca ]; then
+    SPAWN_WORKPLACE_PROVIDER=treehouse
+  else
+    SPAWN_WORKPLACE_PROVIDER=$(fm_workplace_provider) || exit 1
+    if [ "$SPAWN_WORKPLACE_PROVIDER" = ovnfs ]; then
+      command -v ovnfs >/dev/null 2>&1 || {
+        echo "error: ovnfs is the selected workplace provider, but the ovnfs command was not found; install ovnfs or explicitly set config/workplace to treehouse (no automatic fallback)" >&2
+        exit 1
+      }
+      command -v jq >/dev/null 2>&1 || {
+        echo "error: ovnfs is the selected workplace provider, but jq is required to read checkout identities and was not found" >&2
+        exit 1
+      }
+    fi
+  fi
+fi
 if [ "$RELAUNCH" -eq 0 ] && [ "$KIND" != secondmate ] &&
   git -C "$PROJ_ABS" rev-parse --git-dir >/dev/null 2>&1 &&
   ! git -C "$PROJ_ABS" rev-parse --verify --quiet HEAD >/dev/null 2>&1; then
@@ -5196,11 +5344,37 @@ fi
 
 # Lease outside the terminal so the slot survives loss of its processes.
 spawn_lease_task_slot() {
-  WT=$(cd "$PROJ_ABS" && spawn_treehouse get --lease --lease-holder "$ID") || {
-    echo "error: treehouse get --lease failed to lease a worktree for $ID from $PROJ_ABS${T:+; $(spawn_endpoint_hint)}" >&2
-    exit 1
-  }
-  [ -n "$WT" ] || { echo "error: treehouse get --lease did not report a worktree for $ID" >&2; exit 1; }
+  local provider=${SPAWN_WORKPLACE_PROVIDER:-}
+  [ -n "$provider" ] || provider=$(fm_workplace_provider) || exit 1
+  SPAWN_WORKPLACE_PROVIDER=$provider
+  case "$provider" in
+    ovnfs)
+      WT=$(fm_workplace_acquire "$PROJ_ABS" "$ID" "${BASE_BRANCH:-}" "$MODE") || {
+        echo "error: ovnfs new failed to create a checkout for $ID from $PROJ_ABS${T:+; $(spawn_endpoint_hint)}; refusing to fall back to treehouse" >&2
+        exit 1
+      }
+      [ -n "$WT" ] || { echo "error: ovnfs new did not report a checkout for $ID" >&2; exit 1; }
+      WORKPLACE_CREATED=1
+      WORKPLACE_ID=$(fm_workplace_instance_id "$PROJ_ABS" "$ID" "$WT") || {
+        echo "error: could not record ovnfs checkout instance id for $ID; refusing spawn without an owning instance id" >&2
+        exit 1
+      }
+      if [ -n "${BRANCH:-}" ]; then
+        fm_workplace_prepare_branch "$WT" "$BRANCH" || exit 1
+      fi
+      ;;
+    treehouse)
+      WT=$(fm_workplace_acquire "$PROJ_ABS" "$ID" "${BASE_BRANCH:-}" "$MODE") || {
+        echo "error: treehouse get --lease failed to lease a worktree for $ID from $PROJ_ABS${T:+; $(spawn_endpoint_hint)}" >&2
+        exit 1
+      }
+      [ -n "$WT" ] || { echo "error: treehouse get --lease did not report a worktree for $ID" >&2; exit 1; }
+      ;;
+    *)
+      echo "error: unknown workplace provider '$provider'" >&2
+      exit 1
+      ;;
+  esac
 }
 
 W="fm-$ID"
@@ -5649,7 +5823,11 @@ EOF
     if [ "${FM_HC_KEEP_TASKS:-}" = 1 ]; then
       spawn_lease_task_slot
       HC_KEEP_LEASED=1
-      validate_spawn_worktree "treehouse get --lease" "$WT (leased to $ID)"
+      if [ "$SPAWN_WORKPLACE_PROVIDER" = ovnfs ]; then
+        validate_spawn_worktree "ovnfs new" "$WT"
+      else
+        validate_spawn_worktree "treehouse get --lease" "$WT (leased to $ID)"
+      fi
       HC_CWD=$WT
     fi
     HC_TERMINAL=$(fm_backend_hc_create_task "$HC_SES" "$W" "$HC_CWD" "$PROJ_ABS") || exit 1
@@ -5722,20 +5900,22 @@ EOF
       # A durable lease (bin/fm-home-seed.sh's pattern): there is no pane to run
       # the interactive `treehouse get` in, and a slot a live T3 thread points at
       # must never be handed on while that thread could re-create it.
-      WT=$(cd "$PROJ_ABS" && spawn_treehouse get --lease --lease-holder "$ID") || {
-        echo "error: treehouse get --lease failed to lease a worktree for $ID from $PROJ_ABS" >&2
-        exit 1
-      }
-      [ -n "$WT" ] || { echo "error: treehouse get --lease did not report a worktree for $ID" >&2; exit 1; }
-      validate_spawn_worktree "treehouse get --lease" "$WT (leased to $ID; once inspected, release it with 'treehouse return --force $WT' from $PROJ_ABS)"
+      spawn_lease_task_slot
+      if [ "$SPAWN_WORKPLACE_PROVIDER" = ovnfs ]; then
+        validate_spawn_worktree "ovnfs new" "$WT"
+      else
+        validate_spawn_worktree "treehouse get --lease" "$WT (leased to $ID; once inspected, release it with 'treehouse return --force $WT' from $PROJ_ABS)"
+      fi
       T3CODE_LEASED=1
-      freshen_spawn_worktree_base "$WT" "$BASE_BRANCH" "$PROJ_ABS" "$MODE" || {
-        if [ "$?" -eq 2 ]; then
-          T3CODE_LEASED=0
-          echo "error: $WT stays leased to $ID; once inspected, release it with 'treehouse return --force $WT' from $PROJ_ABS" >&2
-        fi
-        exit 1
-      }
+      if [ "$SPAWN_WORKPLACE_PROVIDER" != ovnfs ]; then
+        freshen_spawn_worktree_base "$WT" "$BASE_BRANCH" "$PROJ_ABS" "$MODE" || {
+          if [ "$?" -eq 2 ]; then
+            T3CODE_LEASED=0
+            echo "error: $WT stays leased to $ID; once inspected, release it with 'treehouse return --force $WT' from $PROJ_ABS" >&2
+          fi
+          exit 1
+        }
+      fi
       T3CODE_CREATE_UNCERTAIN=1
       T=$(fm_backend_t3code_thread_create "$T3CODE_PROJECT_ID" "$W" \
         "$(git -C "$WT" branch --show-current 2>/dev/null || true)" "$WT" "$T3CODE_MODEL_SELECTION") || {
@@ -6445,7 +6625,14 @@ elif [ "$KIND" != secondmate ] && [ "$BACKEND" != orca ]; then
   elif [ "$BACKEND" = herdr ]; then
     spawn_lease_task_slot
     HERDR_LEASED=1
-    validate_spawn_worktree "treehouse get --lease" "$WT (leased to $ID; once inspected, release it with 'treehouse return --force $WT' from $PROJ_ABS)"
+    if [ "$SPAWN_WORKPLACE_PROVIDER" = ovnfs ]; then
+      validate_spawn_worktree "ovnfs new" "$WT"
+    else
+      validate_spawn_worktree "treehouse get --lease" "$WT (leased to $ID; once inspected, release it with 'treehouse return --force $WT' from $PROJ_ABS)"
+    fi
+  elif [ "$SPAWN_WORKPLACE_PROVIDER" = ovnfs ] && [ "$HC_KEEP_LEASED" = 0 ]; then
+    spawn_lease_task_slot
+    validate_spawn_worktree "ovnfs new" "$WT"
   elif [ "$HC_KEEP_LEASED" = 0 ]; then
     if [ -n "$SPAWN_TREEHOUSE_ROOT" ]; then
       spawn_send_text_line "$WT_TARGET" "treehouse --root $(shell_quote "$SPAWN_TREEHOUSE_ROOT") get"
@@ -6536,7 +6723,8 @@ elif [ "$KIND" != secondmate ] && [ "$BACKEND" != orca ]; then
     SPAWN_SLOT_CLAIMED=1
   fi
 fi
-if [ "$RELAUNCH" -eq 0 ] && [ "$KIND" != secondmate ] && [ "$BACKEND" != t3code ]; then
+if [ "$RELAUNCH" -eq 0 ] && [ "$KIND" != secondmate ] && [ "$BACKEND" != t3code ] \
+  && [ "$SPAWN_WORKPLACE_PROVIDER" != ovnfs ]; then
   freshen_spawn_worktree_base "$WT" "$BASE_BRANCH" "$PROJ_ABS" "$MODE" || exit 1
 fi
 
@@ -7701,7 +7889,7 @@ SPAWN_META_PATH=$SPAWN_META_TMP
 preserve_relaunch_meta() {
   awk -F= '
     BEGIN {
-      split("window endpoint_task_id worktree project harness hermes_profile hermes_home kind mode yolo branch tasktmp base_branch upstream_consent closes forge backup_remote backup_prefix model effort opencode_version abacusai_version account account_provider omp_profile busy_gen spawn_gen approval_mode traceparent backend herdr_session herdr_workspace_id herdr_tab_id herdr_pane_id zellij_session zellij_tab_id zellij_pane_id orca_worktree_id terminal cmux_workspace_id cmux_surface_id paseo_terminal_id paseo_workspace_id rex_server rex_session_id rex_window_id rex_block_id t3_thread_id t3_project_id tern_session_id tern_tab_id tern_block_id hc_session hc_terminal hc_keep home projects control_relaunch_tx polytoken_session polytoken_port polytoken_credential claude_session_id", keys, " ")
+      split("window endpoint_task_id worktree workplace workplace_id project harness hermes_profile hermes_home kind mode yolo branch tasktmp base_branch upstream_consent closes forge backup_remote backup_prefix model effort opencode_version abacusai_version account account_provider omp_profile busy_gen spawn_gen approval_mode traceparent backend herdr_session herdr_workspace_id herdr_tab_id herdr_pane_id zellij_session zellij_tab_id zellij_pane_id orca_worktree_id terminal cmux_workspace_id cmux_surface_id paseo_terminal_id paseo_workspace_id rex_server rex_session_id rex_window_id rex_block_id t3_thread_id t3_project_id tern_session_id tern_tab_id tern_block_id hc_session hc_terminal hc_keep home projects control_relaunch_tx polytoken_session polytoken_port polytoken_credential claude_session_id", keys, " ")
       for (i in keys) owned[keys[i]] = 1
     }
     !($1 in owned)
@@ -7711,6 +7899,14 @@ preserve_relaunch_meta() {
   echo "window=$META_WINDOW"
   echo "endpoint_task_id=$ID"
   echo "worktree=$WT"
+  echo "workplace=$SPAWN_WORKPLACE_PROVIDER"
+  if [ "$SPAWN_WORKPLACE_PROVIDER" = ovnfs ]; then
+    if [ -z "${WORKPLACE_ID:-}" ] && [ "${BACKEND:-}" != orca ]; then
+      echo "error: could not record ovnfs checkout instance id for $ID; refusing to publish task metadata without an owning instance id" >&2
+      exit 1
+    fi
+    [ -z "${WORKPLACE_ID:-}" ] || echo "workplace_id=$WORKPLACE_ID"
+  fi
   echo "project=$PROJ_ABS"
   echo "harness=$HARNESS"
   if [ "$RAW_LAUNCH" = 0 ]; then

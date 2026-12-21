@@ -875,10 +875,12 @@ test_backend_tern_is_never_autodetected() {
 test_backend_dispatch_tables_include_tern() {
   local tools
   tools=$(fm_backend_required_tools tern) || fail "fm_backend_required_tools should know tern"
-  [ "$tools" = 'tern jq treehouse' ] || fail "tern should require exactly its CLI, jq and treehouse, got '$tools'"
+  [ "$tools" = 'tern jq ovnfs' ] || fail "tern should require exactly its CLI, jq and ovnfs, got '$tools'"
+  tools=$(FM_WORKPLACE_PROVIDER=treehouse fm_backend_required_tools tern) || fail "fm_backend_required_tools should honor the treehouse provider"
+  [ "$tools" = 'tern jq treehouse' ] || fail "tern should require its CLI, jq and treehouse under the treehouse provider, got '$tools'"
   fm_backend_visible_capture_supported tern || fail "tern should advertise a viewport-only capture (capture without --scrollback)"
   fm_backend_has_push tern && fail "tern must not claim a native push stream (tern events has no verified agent-transition kinds)"
-  pass "fm_backend dispatch tables: tern requires tern+jq+treehouse, has visible capture, declares no push stream"
+  pass "fm_backend dispatch tables: tern requires tern+jq+selected workplace provider, has visible capture, declares no push stream"
 }
 
 # Explicit configuration (FM_BACKEND env or config/backend) always wins over
@@ -961,16 +963,16 @@ test_backend_capability_table_matches_prior_name_lists() {
       *) fail "no prior key list for known backend $backend" ;;
     esac
     case "$backend" in
-      tmux) tools='tmux treehouse' ;;
-      herdr) tools='herdr jq treehouse' ;;
-      zellij) tools='zellij jq treehouse' ;;
-      cmux) tools='cmux jq treehouse' ;;
-      paseo) tools='paseo jq treehouse' ;;
-      rex) tools='rex jq treehouse' ;;
-      tern) tools='tern jq treehouse' ;;
-      hc) tools='hc jq treehouse' ;;
+      tmux) tools='tmux ovnfs' ;;
+      herdr) tools='herdr jq ovnfs' ;;
+      zellij) tools='zellij jq ovnfs' ;;
+      cmux) tools='cmux jq ovnfs' ;;
+      paseo) tools='paseo jq ovnfs' ;;
+      rex) tools='rex jq ovnfs' ;;
+      tern) tools='tern jq ovnfs' ;;
+      hc) tools='hc jq ovnfs' ;;
       orca) tools='orca' ;;
-      t3code) tools='node treehouse' ;;
+      t3code) tools='node ovnfs' ;;
       *) fail "no prior required-tools set for known backend $backend" ;;
     esac
     got=$(fm_backend_capability "$backend" keys) || fail "fm_backend_capability refused $backend keys"
@@ -1188,7 +1190,8 @@ test_backend_validate_spawn_accepts_orca() {
   fm_backend_validate_spawn orca 2>/dev/null || fail "fm_backend_validate_spawn should accept orca"
   fm_backend_validate_spawn cmux 2>/dev/null || fail "fm_backend_validate_spawn should accept cmux"
   fm_backend_validate_spawn t3code 2>/dev/null || fail "fm_backend_validate_spawn should accept t3code"
-  [ "$(fm_backend_required_tools t3code)" = 'node treehouse' ] || fail "t3code should require node and treehouse"
+  [ "$(fm_backend_required_tools t3code)" = 'node ovnfs' ] || fail "t3code should require node and ovnfs"
+  [ "$(FM_WORKPLACE_PROVIDER=treehouse fm_backend_required_tools t3code)" = 'node treehouse' ] || fail "t3code should require node and treehouse under the treehouse provider"
   fm_backend_validate_spawn tern 2>/dev/null || fail "fm_backend_validate_spawn should accept tern"
   out=$(fm_backend_validate_spawn bogus 2>&1) && fail "fm_backend_validate_spawn should still refuse unknown backends"
   assert_contains "$out" "unknown backend 'bogus'" "fm_backend_validate_spawn did not preserve unknown-backend validation"
@@ -1602,6 +1605,7 @@ run_spawn_symlink_case() {  # <label> <physical|logical>
   write_spawn_brief "$data/$id/brief.md" "$id"
   state="$TMP_ROOT/symlink-state-$label"; config="$TMP_ROOT/symlink-config-$label"
   mkdir -p "$state" "$config"
+  printf 'treehouse\n' > "$config/workplace"
   log="$TMP_ROOT/symlink-spawn-$label.log"
 
   out=$(run_spawn_case "$ROOT" "$fb" "$log" "$state" "$data" "$config" "$proj" -- "$id" "$proj" claude --mode no-mistakes --yolo off 2>&1)
@@ -1774,6 +1778,7 @@ test_spawn_default_backend_writes_no_meta_field() {
   mkdir -p "$data/$id"; write_spawn_brief "$data/$id/brief.md" "$id"
   state="$TMP_ROOT/nobackend-state"; config="$TMP_ROOT/nobackend-config"
   mkdir -p "$state" "$config"
+  printf 'treehouse\n' > "$config/workplace"
 
   out=$(PATH="$fb:$PATH" FM_ROOT_OVERRIDE="$ROOT" HOME="$SPAWN_HOME" CLAUDE_CONFIG_DIR='' \
     FM_STATE_OVERRIDE="$state" FM_DATA_OVERRIDE="$data" FM_CONFIG_OVERRIDE="$config" \
@@ -1796,6 +1801,7 @@ test_spawn_explicit_backend_flag_beats_autodetect_herdr_env() {
   mkdir -p "$data/$id"; write_spawn_brief "$data/$id/brief.md" "$id"
   state="$TMP_ROOT/explicit-backend-state"; config="$TMP_ROOT/explicit-backend-config"
   mkdir -p "$state" "$config"
+  printf 'treehouse\n' > "$config/workplace"
 
   # HERDR_ENV=1 is present (as if firstmate itself were running under herdr),
   # but an explicit --backend tmux flag must still win outright.
@@ -1820,6 +1826,7 @@ test_spawn_autodetect_nesting_resolves_tmux_silently() {
   mkdir -p "$data/$id"; write_spawn_brief "$data/$id/brief.md" "$id"
   state="$TMP_ROOT/nest-state"; config="$TMP_ROOT/nest-config"
   mkdir -p "$state" "$config"
+  printf 'treehouse\n' > "$config/workplace"
 
   # No --backend, no FM_BACKEND, no config/backend: nothing is explicitly
   # configured, so auto-detect runs. $TMUX and HERDR_ENV=1 are both present
