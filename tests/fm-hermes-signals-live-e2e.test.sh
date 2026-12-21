@@ -6,6 +6,7 @@
 set -u
 # shellcheck source=tests/fixtures.sh
 . "$(dirname "${BASH_SOURCE[0]}")/fixtures.sh"
+export FM_WORKPLACE_PROVIDER=treehouse
 fm_live_gate opt-in FM_HERMES_SIGNALS_LIVE hermes tmux jq python3
 : "${FM_HERMES_LIVE_HOME:?provide a configured throwaway Hermes root}"
 PROFILE=${FM_HERMES_LIVE_PROFILE:-worker}

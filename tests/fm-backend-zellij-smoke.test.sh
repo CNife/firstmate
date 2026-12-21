@@ -25,6 +25,7 @@ command -v jq >/dev/null 2>&1 || { echo "skip: jq not found (required by the zel
 
 # shellcheck source=tests/zellij-test-safety.sh
 . "$ROOT/tests/zellij-test-safety.sh"
+export FM_WORKPLACE_PROVIDER=treehouse
 
 SESSION="fm-backend-smoke-$$"
 export FM_ZELLIJ_SESSION="$SESSION"

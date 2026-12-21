@@ -183,11 +183,12 @@ SCRIPT_DIR=$(CDPATH='' cd -- "$SELF_DIR" 2>/dev/null && pwd -P) || exit 0
 FM_ROOT=${FM_ROOT_OVERRIDE:-$(CDPATH='' cd -- "$SCRIPT_DIR/.." 2>/dev/null && pwd -P)} || exit 0
 
 # Scope to a plain, non-worktree firstmate checkout, where git-dir equals
-# git-common-dir. A crewmate/scout task worktree - the shape bin/fm-spawn.sh
-# always hands out - is a linked git worktree where the two differ. This guard
-# does not inspect .fm-secondmate-home, so it applies in a git-cloned secondmate
-# home but remains inert when the secondmate home is itself a treehouse-leased
-# linked worktree. docs/cd-guard.md owns this scope; docs/turnend-guard.md owns
+# git-common-dir, excluding OVNFS checkouts and homes (which are standalone git
+# clones and carry either the OVNFS mount path or state/.workplace-id marker).
+# A treehouse crewmate/scout task worktree is linked, so its two git dirs differ.
+# This guard does not inspect .fm-secondmate-home, so it applies in a git-cloned
+# secondmate home but remains inert when the home is treehouse-leased or OVNFS.
+# docs/cd-guard.md owns this scope; docs/turnend-guard.md owns
 # the turn-end guard's separate marker-aware scope. Any failure to confirm the
 # checkout is inert (exit 0), never a block, so a broken environment never
 # denies a shell command.
@@ -199,6 +200,22 @@ command -v git >/dev/null 2>&1 || exit 0
 GIT_DIRS=$(git -C "$FM_ROOT" rev-parse --git-dir --git-common-dir 2>/dev/null) || exit 0
 HALF=$(( (${#GIT_DIRS} - 1) / 2 ))
 [ "$GIT_DIRS" = "${GIT_DIRS:0:HALF}"$'\n'"${GIT_DIRS:0:HALF}" ] || exit 0
+CD_OVNFS_CHECKOUT=0
+[ ! -e "$FM_ROOT/state/.workplace-id" ] && [ ! -L "$FM_ROOT/state/.workplace-id" ] || CD_OVNFS_CHECKOUT=1
+if [ -n "${OVNFS_MOUNT:-}" ]; then
+  case "$FM_ROOT" in "${OVNFS_MOUNT%/}"/*) CD_OVNFS_CHECKOUT=1 ;; esac
+fi
+if [ -n "${HOME:-}" ]; then
+  case "$FM_ROOT" in "${HOME%/}/checkouts"/*) CD_OVNFS_CHECKOUT=1 ;; esac
+fi
+if [ "$CD_OVNFS_CHECKOUT" -eq 0 ] && [ -f "$SCRIPT_DIR/fm-workplace-lib.sh" ]; then
+  # shellcheck source=bin/fm-workplace-lib.sh
+  . "$SCRIPT_DIR/fm-workplace-lib.sh"
+  if [ "$(fm_workplace_provider_for_path "$FM_ROOT" 2>/dev/null)" = ovnfs ]; then
+    CD_OVNFS_CHECKOUT=1
+  fi
+fi
+[ "$CD_OVNFS_CHECKOUT" -eq 0 ] || exit 0
 
 POLICY="$FM_ROOT/bin/fm-cd-command-policy.mjs"
 command -v node >/dev/null 2>&1 || exit 0

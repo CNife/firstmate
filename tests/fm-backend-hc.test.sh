@@ -227,7 +227,7 @@ test_hc_is_spawn_capable_and_needs_app_signals() {
     fm_backend_required_tools hc' 2>&1)
   assert_contains "$out" spawn-ok "hc must be spawn-capable"
   assert_contains "$out" not-detected "bare HC_TERMINAL_* markers without an app signal must not select hc"
-  assert_contains "$out" "hc jq treehouse" "hc needs hc, jq and treehouse"
+  assert_contains "$out" "hc jq ovnfs" "hc needs hc, jq and ovnfs"
   pass "hc: spawn-capable, detects only on the Herdr app signals, with its tool set"
 }
 
