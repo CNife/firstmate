@@ -2229,6 +2229,15 @@ fm_treehouse_spawn_root() {  # <home>
 fm_treehouse_pool_slot() {  # <project-dir> <worktree>
   local project=$1 worktree=$2 slot pool state project_common slot_common
   [ -d "$project" ] && [ -d "$worktree" ] || return 1
+  if ! declare -F fm_workplace_provider_for_path >/dev/null 2>&1 \
+    && [ -f "$FM_WAKE_LIB_DIR/fm-workplace-lib.sh" ]; then
+    # shellcheck source=bin/fm-workplace-lib.sh
+    . "$FM_WAKE_LIB_DIR/fm-workplace-lib.sh"
+  fi
+  if declare -F fm_workplace_provider_for_path >/dev/null 2>&1 \
+    && [ "$(fm_workplace_provider_for_path "$worktree" 2>/dev/null)" = ovnfs ]; then
+    return 1
+  fi
   slot=$(CDPATH='' cd -- "$worktree" 2>/dev/null && pwd -P) || return 1
   pool=$(dirname "$(dirname "$slot")")
   state="$pool/treehouse-state.json"

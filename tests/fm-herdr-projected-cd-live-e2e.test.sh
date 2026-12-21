@@ -6,6 +6,7 @@ set -eu
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 # shellcheck source=tests/fixtures.sh
 . "$ROOT/tests/fixtures.sh"
+export FM_WORKPLACE_PROVIDER=treehouse
 fm_live_gate default-on FM_HERDR_PROJECTED_CD_LIVE_E2E herdr jq
 HERDR_LAB_HELPER=${HERDR_LAB_HELPER:-$ROOT/bin/fm-herdr-lab.sh}
 HERDR_LAB_SESSION=$("$HERDR_LAB_HELPER" name fm-herdr-projected-cd-fix)

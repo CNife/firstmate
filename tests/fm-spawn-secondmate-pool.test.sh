@@ -112,6 +112,8 @@ make_mate_home() {  # <case-dir> <route>
 run_pool_spawn() {  # <case-dir> <home> <id>
   local case_dir=$1 home=$2 id=$3
   fm_test_spawn_brief "$home" "$id"
+  mkdir -p "$home/config"
+  printf 'treehouse\n' > "$home/config/workplace"
   : > "$case_dir/treehouse.log"
   rm -f "$case_dir/pane"
   FM_FAKE_PANE_FILE="$case_dir/pane" \

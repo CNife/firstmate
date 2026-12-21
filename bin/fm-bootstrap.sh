@@ -213,7 +213,9 @@ DATA="${FM_DATA_OVERRIDE:-$FM_HOME/data}"
 . "$SCRIPT_DIR/fm-x-lib.sh"
 # shellcheck source=bin/fm-backend.sh disable=SC1091
 . "$SCRIPT_DIR/fm-backend.sh"
-# shellcheck source=bin/fm-remote-readiness-lib.sh disable=SC1091
+# shellcheck source=bin/fm-workplace-lib.sh
+. "$SCRIPT_DIR/fm-workplace-lib.sh"
+# shellcheck source=bin/fm-remote-readiness-lib.sh
 . "$SCRIPT_DIR/fm-remote-readiness-lib.sh"
 # shellcheck source=bin/fm-timeout-lib.sh disable=SC1091
 . "$SCRIPT_DIR/fm-timeout-lib.sh"
@@ -873,6 +875,7 @@ install_cmd() {
     cmux) echo "brew install --cask cmux  # or see https://cmux.com" ;;
     hc) echo "bin/fm-install-hc.sh <dir> && add <dir> to PATH  # or see docs/hc-backend.md" ;;
     treehouse) echo "curl -fsSL https://kunchenguid.github.io/treehouse/install.sh | sh" ;;
+    ovnfs) echo "install ovnfs through its distribution and ensure the ovnfs daemon is running" ;;
     no-mistakes) echo "curl -fsSL https://raw.githubusercontent.com/kunchenguid/no-mistakes/main/docs/install.sh | sh" ;;
     gh-axi|chrome-devtools-axi|lavish-axi) echo "npm install -g $1 && $1 setup hooks" ;;
     tasks-axi|quota-axi) echo "npm install -g $1" ;;
@@ -887,6 +890,7 @@ install_cmd() {
 upgrade_cmd() {
   case "$1" in
     treehouse) echo "treehouse update" ;;
+    ovnfs) echo "upgrade ovnfs through its distribution" ;;
     no-mistakes) echo "no-mistakes update" ;;
     gh-axi|quota-axi) echo "$1 update" ;;
     *) install_cmd "$1" ;;
@@ -928,6 +932,7 @@ fi
 TOOLS="$BACKEND_TOOLS $COMMON_TOOLS"
 NO_MISTAKES_MIN=1.46.0
 TREEHOUSE_MIN=3.0.1
+OVNFS_MIN=0.13.0
 # AXI-FAMILY FLOOR POLICY. Every axi-family floor is the CURRENT LATEST published
 # version of that tool, captain-bumped periodically to keep the whole fleet on the
 # newest axi tools. It is NOT the minimum feature-introduced version. These floors
@@ -957,7 +962,11 @@ tool_version_parts() {  # <tool>
   local tool=$1 output parts major minor patch extra
   command -v "$tool" >/dev/null 2>&1 || return 1
   output=$("$tool" --version 2>/dev/null) || return 1
-  parts=$(printf '%s\n' "$output" | sed -nE 's/.*[vV]?([0-9]+)\.([0-9]+)\.([0-9]+).*/\1 \2 \3/p' | head -n 1)
+  if [ "$tool" = ovnfs ]; then
+    parts=$(printf '%s\n' "$output" | sed -nE 's/.*[vV]([0-9]+)\.([0-9]+)\.([0-9]+).*/\1 \2 \3/p' | head -n 1)
+  fi
+  [ -n "${parts:-}" ] ||
+    parts=$(printf '%s\n' "$output" | sed -nE 's/.*[vV]?([0-9]+)\.([0-9]+)\.([0-9]+).*/\1 \2 \3/p' | head -n 1)
   IFS=' ' read -r major minor patch extra <<< "$parts"
   [ -n "$major" ] && [ -n "$minor" ] && [ -n "$patch" ] && [ -z "$extra" ] || return 1
   printf '%s %s %s\n' "$major" "$minor" "$patch"
@@ -1556,6 +1565,12 @@ detect_local_tools() {
       echo "OUTDATED: treehouse (installed: $(tool_version treehouse); requires --lease and --root support; upgrade: $(upgrade_cmd treehouse))"
     fi
   fi
+  if fm_backend_list_contains "$TOOLS" ovnfs \
+    && command -v ovnfs >/dev/null 2>&1; then
+    if ! tool_version_at_least ovnfs "$OVNFS_MIN"; then
+      echo "OUTDATED: ovnfs (installed: $(tool_version ovnfs); requires $OVNFS_MIN; upgrade: $(upgrade_cmd ovnfs))"
+    fi
+  fi
   if command -v no-mistakes >/dev/null 2>&1 && ! tool_version_at_least no-mistakes "$NO_MISTAKES_MIN"; then
     echo "OUTDATED: no-mistakes (installed: $(tool_version no-mistakes); requires $NO_MISTAKES_MIN; upgrade: $(upgrade_cmd no-mistakes))"
   fi
@@ -1665,12 +1680,31 @@ treehouse_pool_report() {
   rm -f "$records"
 }
 
+ovnfs_pool_report() {
+  local out count
+  command -v ovnfs >/dev/null 2>&1 && command -v jq >/dev/null 2>&1 || return 0
+  if ! out=$(ovnfs ls --json 2>/dev/null); then
+    echo "OVNFS_POOL_REPORT: ovnfs daemon unavailable or checkout listing failed"
+    return 0
+  fi
+  if ! count=$(printf '%s' "$out" | jq '.checkouts | length' 2>/dev/null); then
+    echo "OVNFS_POOL_REPORT: ovnfs checkout listing could not be parsed"
+    return 0
+  fi
+  echo "OVNFS_POOL_REPORT: scanned $count checkouts"
+}
+
 # shellcheck source=bin/fm-record-hygiene-lib.sh
 . "$SCRIPT_DIR/fm-record-hygiene-lib.sh"
 
 detect_local_config() {
-  # Opt-in only: without the flag bootstrap reads no Treehouse state.
-  [ ! -e "$CONFIG/treehouse-pool-report" ] || treehouse_pool_report
+  # Opt-in only: without the flag bootstrap reads no provider pool state.
+  if [ -e "$CONFIG/treehouse-pool-report" ] || [ -e "$CONFIG/workplace-pool-report" ]; then
+    case "$(fm_workplace_provider 2>/dev/null || true)" in
+      treehouse) treehouse_pool_report ;;
+      ovnfs) ovnfs_pool_report ;;
+    esac
+  fi
   # Worktree-tangle check: the firstmate primary checkout (FM_ROOT) must sit on its
   # default branch, not a feature branch (see fm-tangle-lib.sh). Scoped to the
   # primary only; detached-HEAD worktrees and secondmate homes never trip it.

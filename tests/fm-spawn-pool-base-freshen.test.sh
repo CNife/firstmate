@@ -31,6 +31,7 @@ make_case() {
 
   mkdir -p "$home/data/$id" "$home/projects" "$home/state" "$home/config"
   printf 'codex\n' > "$home/config/crew-harness"
+  printf 'treehouse\n' > "$home/config/workplace"
   fm_test_spawn_brief "$home" "$id"
   touch "$home/state/.last-watcher-beat"
 
@@ -231,6 +232,7 @@ make_originless_case() {  # <name> <id>
 
   mkdir -p "$home/data/$id" "$home/projects" "$home/state" "$home/config"
   printf 'codex\n' > "$home/config/crew-harness"
+  printf 'treehouse\n' > "$home/config/workplace"
   fm_test_spawn_brief "$home" "$id"
   touch "$home/state/.last-watcher-beat"
 
@@ -478,6 +480,7 @@ make_submodule_case() {  # <name> <id>
 
   mkdir -p "$home/data/$id" "$home/projects" "$home/state" "$home/config"
   printf 'codex\n' > "$home/config/crew-harness"
+  printf 'treehouse\n' > "$home/config/workplace"
   fm_test_spawn_brief "$home" "$id"
   touch "$home/state/.last-watcher-beat"
 
@@ -1208,6 +1211,7 @@ make_local_landing_case() { # <name> <id> <landings>
 
   mkdir -p "$home/data/$id" "$home/projects" "$home/state" "$home/config"
   printf 'codex\n' > "$home/config/crew-harness"
+  printf 'treehouse\n' > "$home/config/workplace"
   fm_test_spawn_brief "$home" "$id"
   touch "$home/state/.last-watcher-beat"
 

@@ -49,6 +49,8 @@ SUB_HOME_PARENT_MARKER=".fm-secondmate-parent"
 . "$SCRIPT_DIR/fm-secondmate-charter-lib.sh"
 # shellcheck source=bin/fm-wake-lib.sh
 . "$SCRIPT_DIR/fm-wake-lib.sh"
+# shellcheck source=bin/fm-workplace-lib.sh
+. "$SCRIPT_DIR/fm-workplace-lib.sh"
 
 usage() {
   echo "usage: fm-home-seed.sh <id> <home|-> {<project>...|--no-projects}" >&2
@@ -388,16 +390,33 @@ seeded_origin_url() {
 }
 
 acquire_treehouse_home() {
-  local id=$1 home
+  local id=$1 home wid provider
   # Durably lease a firstmate worktree from the pool. The lease persists with no
   # live process and is skipped by later get/prune, so the home survives restarts
   # until teardown or rollback returns it. treehouse prints only the worktree path
   # to stdout (banners go to stderr), so command substitution captures the path.
-  home=$(cd "$FM_ROOT" && treehouse get --lease --lease-holder "$id") || {
-    echo "error: treehouse get --lease failed to lease a firstmate home" >&2
-    return 1
-  }
-  [ -n "$home" ] || { echo "error: treehouse get --lease did not report a firstmate home" >&2; return 1; }
+  provider=$(fm_workplace_provider) || return 1
+  if [ "$provider" = ovnfs ]; then
+    home=$(fm_workplace_acquire_home "$FM_ROOT" "$id") || {
+      echo "error: ovnfs failed to create a firstmate home checkout; refusing to fall back to treehouse" >&2
+      return 1
+    }
+    wid=$(fm_workplace_instance_id "$FM_ROOT" "$id" "$home") || {
+      echo "error: ovnfs home $home was created but its instance id could not be recorded" >&2
+      return 1
+    }
+    if ! mkdir -p "$home/state" || ! printf 'workplace_id=%s\n' "$wid" > "$home/state/.workplace-id"; then
+      echo "error: could not write ovnfs home instance id marker in $home/state/.workplace-id" >&2
+      fm_workplace_release "$FM_ROOT" "$home" "$id" 1 "$wid" ovnfs >/dev/null 2>&1 || true
+      return 1
+    fi
+  else
+    home=$(fm_workplace_acquire "$FM_ROOT" "$id") || {
+      echo "error: treehouse get --lease failed to lease a firstmate home" >&2
+      return 1
+    }
+  fi
+  [ -n "$home" ] || { echo "error: workplace acquire did not report a firstmate home" >&2; return 1; }
   printf '%s\n' "$home"
 }
 
@@ -591,8 +610,19 @@ seed_rollback_target() {
 }
 
 seed_return_treehouse_home() {
-  local home=$1 abs_home
+  local home=$1 abs_home provider wid
   abs_home=$(seed_rollback_target "$home" "treehouse-acquired home") || return 0
+  provider=$(fm_workplace_provider_for_path "$abs_home" 2>/dev/null || printf 'treehouse\n')
+  if [ "$provider" = ovnfs ]; then
+    wid=$(fm_workplace_recorded_id "$abs_home/state/.workplace-id") || {
+      echo "warning: ovnfs home $abs_home carries no readable workplace_id; leaving it in place during seed rollback" >&2
+      return 0
+    }
+    fm_workplace_release "$FM_ROOT" "$abs_home" "$(basename "$abs_home")" 1 "$wid" ovnfs >/dev/null || {
+      echo "warning: failed to remove ovnfs home $abs_home during seed rollback" >&2
+    }
+    return 0
+  fi
   if ! command -v treehouse >/dev/null 2>&1; then
     echo "warning: failed to return treehouse-acquired home $abs_home during seed rollback; treehouse command not found" >&2
     return 0

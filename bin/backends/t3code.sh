@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # bin/backends/t3code.sh - the T3 Code orchestration-server adapter.
 #
-# T3 owns the agent session (it launches Claude or Codex itself) while
-# Treehouse still owns the task worktree. Firstmate drives the T3 server only
+# T3 owns the agent session (it launches Claude or Codex itself) while the
+# selected workplace provider owns the task worktree. Firstmate drives the T3 server only
 # through its Orchestrator V2 `/mcp` endpoint, signed in as an OAuth
 # `mcp-client`; bin/fm-t3-mcp.mjs owns that transport, the credential, the
 # `tools/list` capability gate, and the environment-id check, and every
@@ -45,8 +45,16 @@ fm_backend_t3code_token_file() {
 }
 
 fm_backend_t3code_tool_check() {
+  local provider=ovnfs
+  if declare -F fm_workplace_provider >/dev/null 2>&1; then
+    provider=$(fm_workplace_provider) || return 1
+  fi
   command -v node >/dev/null 2>&1 || { echo "error: backend=t3code selected but 'node' is not installed" >&2; return 1; }
-  command -v treehouse >/dev/null 2>&1 || { echo "error: backend=t3code selected but 'treehouse' is not installed" >&2; return 1; }
+  case "$provider" in
+    ovnfs | treehouse) ;;
+    *) echo "error: backend=t3code selected with unknown workplace provider '$provider'" >&2; return 1 ;;
+  esac
+  command -v "$provider" >/dev/null 2>&1 || { echo "error: backend=t3code selected but '$provider' is not installed" >&2; return 1; }
 }
 
 # fm_backend_t3code_mcp <verb> [args...] - one helper call against this home's

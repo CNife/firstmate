@@ -633,7 +633,7 @@ For spawn-capable adapters, the runtime session-provider backend controls where 
 | `tern` | Experimental; no dedicated real-backend CI lane | [`docs/tern-backend.md`](tern-backend.md) |
 | `hc` | Experimental; the `tests-hc` lane runs the hc family against the pinned build | [`docs/hc-backend.md`](hc-backend.md) |
 
-Treehouse remains the worktree provider for tmux, herdr, zellij, cmux, paseo, rex, t3code, tern, and hc, since herdr, zellij, cmux, paseo, rex, t3code, tern, and hc are session providers only; Orca provides both the task worktree and terminal endpoint.
+The selected workplace provider (`ovnfs` by default, or `treehouse` explicitly) supplies worktrees for tmux, herdr, zellij, cmux, paseo, rex, t3code, tern, and hc, since those adapters are session providers only; Orca provides both the task worktree and terminal endpoint.
 
 ### Backend selection order
 
@@ -785,6 +785,31 @@ Test cleanup must use the guarded path in [`docs/tern-backend.md`](tern-backend.
 ### hc spaces
 
 For `config/hc-spaces`, see [Herdr.app spaces](hc-backend.md#herdrapp-spaces), which owns accepted values, defaults, space ids, local scope, the `FM_HC_SPACE` override, and limits.
+
+## Workplace provider (config/workplace / FM_WORKPLACE_PROVIDER)
+
+`config/workplace` selects the isolated checkout provider used for new ship and scout tasks and for secondmate homes created with `fm-home-seed.sh <id> -`.
+Its first non-empty line is `ovnfs` or `treehouse`; a missing or empty file defaults to `ovnfs`, and an unrecognized value fails explicitly rather than falling back.
+`FM_WORKPLACE_PROVIDER=ovnfs|treehouse` is an explicit test or experiment override that takes precedence over the config file.
+The file is local and gitignored; it is not inherited by secondmate homes.
+On `ovnfs` (the default), selection requires the `ovnfs` CLI, a running OVNFS daemon, and `jq`; an unavailable command, daemon failure, checkout creation failure, or unreadable instance ID fails the operation with no automatic Treehouse fallback.
+`treehouse` remains available as an explicit rollback provider and retains the existing pool, lease, and freshen behavior described by `docs/configuration.md` and the `fm-wake-lib.sh` Treehouse helpers.
+
+New OVNFS checkouts are created with `ovnfs new --name <task-id> --rev <base-commit> <project>` from the same origin/default-base freshness rules Treehouse uses, including `--base-branch` and the optional `config/spawn-base-primary-checkout` local-only rule.
+The task branch (`fm/<id>` or the project's registered prefix) is created or checked out in the new checkout before delivery; OVNFS checkouts already carry source ignore rules such as `node_modules`, `dist`, and `.cache`, so the Treehouse pool freshen path is skipped.
+An OVNFS task records `workplace=ovnfs` and `workplace_id=<instance-id>` in `state/<id>.meta`; a missing instance ID refuses metadata publication and terminates the spawn.
+Legacy task records without a `workplace` line are treated as `treehouse` for relaunch and teardown.
+A secondmate home created under OVNFS records its instance ID in `state/.workplace-id`; teardown refuses to release a home whose marker is missing or whose instance ID no longer matches.
+
+For local-only OVNFS tasks, `bin/fm-dod-lib.sh` fetches the task branch from the checkout into the isolated tracking ref `refs/remotes/ovnfs/<task-id>` and requires that commit to equal the checkout HEAD and the reported named head; it never creates `refs/heads/<branch>`.
+`bin/fm-merge-local.sh` acquires the existing project merge lock before importing that branch, verifies the imported SHA against the recorded `local_done_head`, and compare-and-swaps the target local branch only when absent; an existing branch at a different commit is refused.
+The tracking ref is removed when the merge exits or when teardown releases and cleans up the task.
+Direct-PR and push-to-main delivery modes push from the OVNFS checkout as usual.
+Teardown checks the recorded provider, verifies `ovnfs ls --json` name, source, path, and instance ID, removes the checkout with `ovnfs rm --if-id <id>`, refuses dirty worktrees unless the task is an authorized scout or `--force` discard, and leaves unlanded-commit refusal to OVNFS itself.
+OVNFS release does not use Treehouse pool occupancy or slot claims; Treehouse tasks retain that flow.
+
+For non-Orca backends, bootstrap's required-tools list replaces `treehouse` with the resolved provider; OVNFS requires `ovnfs` version 0.13.0 or newer and Treehouse retains its 3.0.1 floor and `--lease`/`--root` checks.
+The optional `config/treehouse-pool-report` (or `config/workplace-pool-report`) flag prints provider-specific read-only pool state: Treehouse pool findings when treehouse is selected, or an `OVNFS_POOL_REPORT:` checkout count summary when ovnfs is selected.
 
 ## Away-mode supervisor backend (FM_SUPERVISOR_BACKEND / FM_SUPERVISOR_TARGET)
 
@@ -1065,13 +1090,13 @@ The [captain-hold policy](../.agents/skills/captain-hold-lifecycle/SKILL.md#poli
 ## Pool slot reclaim (config/reclaim-pool-slots)
 
 Returning a Treehouse pool slot resets its tracked git state but leaves every git-ignored build artifact behind (`node_modules`, `.next`, `dist`, Electron builds, and the like), so a pool only ever grows across finished tasks.
-The optional local, gitignored `config/reclaim-pool-slots` presence flag opts this home into reclaiming that disk: after a ship or scout task's own worktree slot is successfully returned, `bin/fm-teardown.sh` then runs `treehouse destroy <slot> --yes` on that same slot.
+The optional local, gitignored `config/reclaim-pool-slots` presence flag opts a Treehouse-backed home into reclaiming that disk: after a ship or scout task's own worktree slot is successfully returned, `bin/fm-teardown.sh` then runs `treehouse destroy <slot> --yes` on that same slot.
 Destroy is safe by default - it removes only a merged, clean, idle, unleased worktree and otherwise skips it - so teardown adds no extra landed-work check of its own, and a skip or failure only warns rather than failing an otherwise-successful teardown.
 Create an empty file to enable the flag.
 With the flag absent (the default), teardown never destroys a returned slot, exactly as before this feature existed.
 The trade-off once opted in: the next task dispatched into that project starts from a freshly created worktree and reinstalls its dependencies instead of reusing a pre-warmed slot.
 The flag is home-local and not inherited by secondmate homes.
-This never touches a secondmate home's own pool, a slot leased by another task, an Orca or plain-clone worktree, or any pool other than the one the finishing task's own slot came from.
+This never touches a secondmate home's own pool, a slot leased by another task, an OVNFS checkout, an Orca or plain-clone worktree, or any pool other than the one the finishing task's own slot came from.
 
 ## Park on review
 
@@ -1107,10 +1132,11 @@ With the flag present, registration records a degraded/train baseline and each p
 Without the flag, registration performs no baseline read, polls make no GitHub rollup or GitLab JSON, pipeline, or train reads, and the watcher ignores `degraded` and `ontrain` results while retaining the existing merged-PR wake.
 The flag is home-local, is not inherited by secondmate homes, and takes effect on the next check sweep.
 
-## Treehouse pool report (config/treehouse-pool-report)
+## Workplace pool report (config/treehouse-pool-report / config/workplace-pool-report)
 
-The optional local, gitignored `config/treehouse-pool-report` presence flag opts this home into a read-only Treehouse pool hygiene report at bootstrap.
-With the flag present and the Treehouse state directory and `jq` available, bootstrap prints `TREEHOUSE_POOL_REPORT:` findings for pools with unavailable project paths, unowned slots older than `FM_POOL_ORPHAN_DAYS`, duplicate-origin project clones, and `project-*` or `scratch-project-*` pools without an active owner or lease; the `treehouse` executable is not required.
+The optional local, gitignored `config/treehouse-pool-report` (or `config/workplace-pool-report`) presence flag opts this home into a read-only provider pool hygiene report at bootstrap.
+With the flag present and `treehouse` selected, the Treehouse state directory and `jq` available, bootstrap prints `TREEHOUSE_POOL_REPORT:` findings for pools with unavailable project paths, unowned slots older than `FM_POOL_ORPHAN_DAYS`, duplicate-origin project clones, and `project-*` or `scratch-project-*` pools without an active owner or lease; the `treehouse` executable is not required.
+With `ovnfs` selected, the report prints an `OVNFS_POOL_REPORT:` summary from `ovnfs ls --json` (or an unavailable-daemon diagnostic) without changing any checkout.
 The report never changes a pool or slot; pruning or other pool cleanup remains an explicit operator action.
 With the file absent, bootstrap reads no Treehouse state and prints no pool report.
 Only the file's presence is read, at each bootstrap run.
@@ -1703,8 +1729,9 @@ It cannot be combined with a project list, and omitting both still fails loudly.
 A project-less seed requires no existing project clones or `data/projects.md` entries in the home, so it refuses a populated-home conversion without changing that home.
 A preexisting project-bearing charter is also refused until it is re-scaffolded with `--no-projects` or removed.
 
-The lease is held under the secondmate id until explicit retirement or seed rollback returns it, so normal restarts do not free or recycle the home.
-Teardown of a leased home fails closed if `treehouse return` cannot release the lease; plain-clone homes with no treehouse pool slot are removed directly.
+The lease or OVNFS instance is held under the secondmate id until explicit retirement or seed rollback releases it, so normal restarts do not free or recycle the home.
+Under OVNFS, the home records its instance ID in `state/.workplace-id`; teardown refuses a missing or mismatched marker and removes the checkout with `ovnfs rm --if-id <id>`.
+Under Treehouse, teardown of a leased home fails closed if `treehouse return` cannot release the lease; plain-clone homes with no treehouse pool slot are removed directly.
 
 ### Project modes and backlog handoff
 
@@ -2849,24 +2876,25 @@ The `required-tools` answers in `bin/fm-backend.sh`'s `fm_backend_capability` ta
 
 | Resolved backend | Additional tools |
 | --- | --- |
-| `tmux` | `tmux`, `treehouse` |
-| `herdr` | `herdr`, `jq`, `treehouse` |
-| `zellij` | `zellij`, `jq`, `treehouse` |
+| `tmux` | `tmux`, workplace provider (`ovnfs` by default, or `treehouse`) |
+| `herdr` | `herdr`, `jq`, workplace provider (`ovnfs` by default, or `treehouse`) |
+| `zellij` | `zellij`, `jq`, workplace provider (`ovnfs` by default, or `treehouse`) |
 | `orca` | `orca` |
-| `cmux` | `cmux`, `jq`, `treehouse` |
-| `paseo` | `paseo`, `jq`, `treehouse` |
-| `rex` | `rex`, `jq`, `treehouse` |
-| `t3code` | `node`, `treehouse` |
-| `tern` | `tern`, `jq`, `treehouse` |
+| `cmux` | `cmux`, `jq`, workplace provider |
+| `paseo` | `paseo`, `jq`, workplace provider |
+| `rex` | `rex`, `jq`, workplace provider |
+| `t3code` | `node`, workplace provider |
+| `tern` | `tern`, `jq`, workplace provider |
+| `hc` | `hc`, `jq`, workplace provider |
 
 The JSON-emitting adapters (`herdr`, `zellij`, `cmux`, `paseo`, `rex`, `tern`) need `jq` because their spawn and liveness paths parse backend JSON.
-Every session-provider-only backend (`tmux`, `herdr`, `zellij`, `cmux`, `paseo`, `rex`, `t3code`, `tern`) uses `treehouse` for worktrees.
+Every session-provider-only backend (`tmux`, `herdr`, `zellij`, `cmux`, `paseo`, `rex`, `t3code`, `tern`, `hc`) uses the resolved workplace provider (`ovnfs` by default, or `treehouse`) for worktrees.
 
 Backend tool availability uses the adapter's own executable resolver, so bootstrap and spawn agree on supported non-`PATH` locations such as cmux's bundled CLI and the Rex server bundle's `rex`.
 An unknown resolved backend emits `BACKEND_INVALID` and blocks dispatch instead of silently dropping its dependency delta or falling back to tmux.
 
-Orca provides both the task worktree and terminal endpoint (see "Runtime backend" above), so `backend=orca` requires only `orca` on top of the universal toolchain and skips both `treehouse` and every other backend's session CLI.
-A herdr, zellij, cmux, paseo, rex, t3code, or tern home is therefore never told `tmux` is missing, and the `treehouse` 3.0.1 floor plus durable-lease and pool-root upgrade check runs only for the backends that actually use treehouse.
+Orca provides both the task worktree and terminal endpoint (see "Runtime backend" above), so `backend=orca` requires only `orca` on top of the universal toolchain and skips both the workplace provider and every other backend's session CLI.
+A herdr, zellij, cmux, paseo, rex, t3code, tern, or hc home is therefore never told `tmux` is missing; the `ovnfs` 0.13.0 floor or the `treehouse` 3.0.1 floor plus durable-lease and pool-root upgrade check runs only for the selected provider and the backends that actually use it.
 
 **Feature-specific requirements**
 
@@ -2879,7 +2907,8 @@ A herdr, zellij, cmux, paseo, rex, t3code, or tern home is therefore never told 
 `tasks-axi` and `quota-axi` are essential bootstrap tools in every profile.
 An absent required tool with an automated install path reports `MISSING:` with its install command, while a present required tool below its floor or missing a required capability reports `OUTDATED:` with its installed version (or `unparseable`), requirement, and upgrade command; manual-only and presentation-only dependencies retain their dedicated diagnostics, and [`bin/fm-bootstrap.sh`](../bin/fm-bootstrap.sh)'s header owns these exact line formats.
 
-- An absent `treehouse` reports `MISSING:` with its install command, while a version below 3.0.1, an unparseable version, or an installed build without `treehouse get --lease` and `--root` support reports `OUTDATED:` with the `treehouse update` upgrade.
+- An absent `ovnfs` (when selected) reports `MISSING:` with its install guidance, while a version below 0.13.0 or an unparseable version reports `OUTDATED:` with upgrade guidance.
+- An absent `treehouse` (when explicitly selected) reports `MISSING:` with its install command, while a version below 3.0.1, an unparseable version, or an installed build without `treehouse get --lease` and `--root` support reports `OUTDATED:` with the `treehouse update` upgrade.
 - An absent `no-mistakes` reports `MISSING:` with its install command, while a version below 1.46.0 or an unparseable version reports `OUTDATED:` with the `no-mistakes update` upgrade.
 - An absent `tasks-axi` reports `MISSING: tasks-axi (install: npm install -g tasks-axi)` and a below-floor or feature-incompatible one reports `OUTDATED:` with its required version and any missing feature-probe capability, while retaining that same `npm install -g tasks-axi` upgrade; when `config/backlog-backend` is not `manual`, a home with a configured non-markdown adapter or a markdown backlog refuses lifecycle mutation until compatible `tasks-axi` is on `PATH`, while a manual-backend home keeps its backlog hand-edited.
 - An absent `gh-axi` reports `MISSING: gh-axi (install: npm install -g gh-axi && gh-axi setup hooks)` and an outdated one reports `OUTDATED:` with its `gh-axi update` upgrade.
@@ -2891,7 +2920,7 @@ An absent required tool with an automated install path reports `MISSING:` with i
 Bootstrap also reports a `TANGLE:` line when `FM_ROOT` is on a named non-default branch; follow the printed checkout remediation rather than treating it as an installable tool problem.
 In a read-only session that did not get the fleet lock, the same line is advisory and omits the checkout command.
 
-With the opt-in [Treehouse pool report](#treehouse-pool-report-configtreehouse-pool-report), bootstrap also prints `TREEHOUSE_POOL_REPORT:` findings.
+With the opt-in [Workplace pool report](#workplace-pool-report-configtreehouse-pool-report--configworkplace-pool-report), bootstrap also prints provider-specific `TREEHOUSE_POOL_REPORT:` or `OVNFS_POOL_REPORT:` findings.
 
 **Project refresh at startup**
 

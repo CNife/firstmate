@@ -1,7 +1,7 @@
 # hc runtime backend
 
 hc is an experimental session-provider backend for herdr-core, the terminal core under Herdr.app.
-It provides task terminals while Treehouse continues to provide git worktrees, the same split tmux uses.
+It provides task terminals while the selected workplace provider (`ovnfs` by default, or `treehouse`) supplies git worktrees, the same split tmux uses.
 herdr-core is not Herdr 1: the `herdr` backend ([`herdr-backend.md`](herdr-backend.md)) talks to the `herdr` multiplexer, and the two share no socket, id space, or CLI.
 [`configuration.md`](configuration.md#runtime-backend-configbackend--fm_backend) owns shared selection and metadata semantics.
 This page owns operator setup and supported limits; the adapter header in `bin/backends/hc.sh` explains implementation decisions.
@@ -36,7 +36,7 @@ It records the terminal address as `terminal` in the boot attempt file.
 Set `FM_HC_KEEP_TASKS=1` in the environment that runs `bin/fm-spawn.sh` to keep new hc task terminals.
 This setting is off by default and requires Herdr Core 0.1.15 or later.
 If the installer pin is older, set `FM_HC_BIN` to a compatible executable.
-Firstmate leases the Treehouse worktree before creating the terminal, and the lease survives when the terminal processes exit.
+Firstmate creates the isolated workplace checkout before creating the terminal; a Treehouse lease survives when the terminal processes exit, and an OVNFS checkout is removed through its recorded instance ID.
 When Herdr Core restarts, it restores a fresh shell in that worktree with the same terminal address and task labels.
 The fresh shell does not resume the agent process or its conversation.
 With the default setting, the terminal finishes when Herdr Core restarts.

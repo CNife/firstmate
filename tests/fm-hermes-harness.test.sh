@@ -4,6 +4,7 @@
 set -u
 # shellcheck source=tests/fixtures.sh
 . "$(dirname "${BASH_SOURCE[0]}")/fixtures.sh"
+export FM_WORKPLACE_PROVIDER=treehouse
 # shellcheck source=bin/fm-hermes-lib.sh
 . "$ROOT/bin/fm-hermes-lib.sh"
 # shellcheck source=bin/fm-control-lib.sh

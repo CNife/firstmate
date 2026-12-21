@@ -11,6 +11,7 @@ set -u
 
 # shellcheck source=tests/fixtures.sh
 . "$(dirname "${BASH_SOURCE[0]}")/fixtures.sh"
+export FM_WORKPLACE_PROVIDER=treehouse
 
 # shellcheck source=/dev/null
 . "$ROOT/bin/fm-busy-lib.sh"

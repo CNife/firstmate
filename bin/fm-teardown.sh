@@ -608,6 +608,8 @@ fm_backlog_directory_present "$STATE" "state directory" || {
 }
 # shellcheck source=bin/fm-wake-lib.sh
 . "$SCRIPT_DIR/fm-wake-lib.sh"
+# shellcheck source=bin/fm-workplace-lib.sh
+. "$SCRIPT_DIR/fm-workplace-lib.sh"
 # Supervision lease guard: post-landing cleanup is overlap territory between
 # the two Pi supervision actors; refuse while the OTHER actor holds this
 # task's live lease (contract: bin/fm-lease-lib.sh; no-op in homes without
@@ -634,9 +636,11 @@ if [ -f "$META" ] && [ ! -L "$META" ]; then
   [ -n "$TEARDOWN_LOCK_BACKEND" ] || TEARDOWN_LOCK_BACKEND=tmux
   TEARDOWN_LOCK_WT=$(fm_meta_get "$META" worktree)
   TEARDOWN_LOCK_PROJECT=$(fm_meta_get "$META" project)
+  TEARDOWN_LOCK_PROVIDER=$(fm_workplace_provider_for_meta "$META" 2>/dev/null || true)
   if [ "$TEARDOWN_LOCK_KIND" != secondmate ] \
      && [ "$TEARDOWN_LOCK_BACKEND" != orca ] \
-     && fm_treehouse_pool_slot "$TEARDOWN_LOCK_PROJECT" "$TEARDOWN_LOCK_WT"; then
+     && { [ "$TEARDOWN_LOCK_PROVIDER" = ovnfs ] \
+       || fm_treehouse_pool_slot "$TEARDOWN_LOCK_PROJECT" "$TEARDOWN_LOCK_WT"; }; then
     TREEHOUSE_SLOT_LOCK_REQUIRED=1
     TREEHOUSE_PROJECT_LOCK=$(fm_treehouse_project_lock_path "$TEARDOWN_LOCK_PROJECT") || {
       echo "REFUSED: cannot resolve the shared Treehouse project lock for ${TEARDOWN_LOCK_PROJECT:-<missing>}; nothing was changed" >&2
@@ -1363,8 +1367,10 @@ CLEANUP_RECOVERY=$TEARDOWN_CLEANUP_RECOVERY
 KIND=$TEARDOWN_META_KIND
 TEARDOWN_POOL_SLOT_LOST=0
 EXPECTED_TREEHOUSE_PROJECT_LOCK=
+TEARDOWN_PROJECT_PROVIDER=$(fm_workplace_provider_for_meta "$META" 2>/dev/null || true)
 if [ "$KIND" != secondmate ] && [ "$BACKEND" != orca ] \
-   && fm_treehouse_pool_slot "$PROJ" "$WT"; then
+   && { [ "$TEARDOWN_PROJECT_PROVIDER" = ovnfs ] \
+     || fm_treehouse_pool_slot "$PROJ" "$WT"; }; then
   EXPECTED_TREEHOUSE_PROJECT_LOCK=$(fm_treehouse_project_lock_path "$PROJ") || {
     echo "REFUSED: cannot resolve the shared Treehouse project lock for ${PROJ:-<missing>}; nothing was changed" >&2
     exit 1
@@ -2284,6 +2290,38 @@ validate_worktree_teardown_safety() {
 
   read_worktree_dirt || return
 
+  if [ "$MODE" = local-only ] && [ -n "${META:-}" ] \
+    && [ "$(fm_workplace_provider_for_meta "$META" 2>/dev/null)" = ovnfs ]; then
+    local wt_head
+    if [ -n "$dirty" ]; then
+      echo "REFUSED: worktree $WT has uncommitted changes." >&2
+      report_worktree_dirt "$dirty"
+      echo "Commit them (or get the captain's explicit OK to discard, then --force)." >&2
+      return 1
+    fi
+    if [ -n "$BASE_BRANCH" ]; then
+      git -C "$PROJ" show-ref --verify --quiet "refs/heads/$BASE_BRANCH" || {
+        echo "REFUSED: task $ID recorded base branch '$BASE_BRANCH', but $PROJ has no local branch of that name to judge its work landed against." >&2
+        echo "Restore that branch, or get the captain's explicit OK to discard, then --force." >&2
+        return 1
+      }
+      DEFAULT=$BASE_BRANCH
+    else
+      DEFAULT=$(default_branch) || { echo "REFUSED: cannot determine default branch for $PROJ; expected origin/HEAD, main, or master." >&2; return 1; }
+    fi
+    wt_head=$(git -C "$WT" rev-parse --verify HEAD 2>/dev/null) || {
+      echo "REFUSED: cannot resolve worktree $WT HEAD for the landed-work check." >&2
+      return 1
+    }
+    if ! git -C "$PROJ" merge-base --is-ancestor "$wt_head" "refs/heads/$DEFAULT" 2>/dev/null; then
+      echo "REFUSED: local-only worktree $WT has work not yet merged into $DEFAULT." >&2
+      printf 'commits not yet on %s:\n  %s\n' "$DEFAULT" "$wt_head" >&2
+      echo "Merge the branch into local $DEFAULT first (bin/fm-merge-local.sh after the captain approves), or push to a fork/remote, or get the captain's explicit OK to discard, then --force." >&2
+      return 1
+    fi
+    return 0
+  fi
+
   if ! unpushed_raw=$(git -C "$WT" log --oneline HEAD --not --exclude='no-mistakes/*' --remotes -- 2>/dev/null); then
     if worktree_safety_blocked_by_lock "commits not on a remote"; then
       return "$TEARDOWN_WORKTREE_SAFETY_LOCK_BLOCKED"
@@ -2792,6 +2830,27 @@ teardown_live_slot_path() {
   canonical_existing_dir "$WT"
 }
 
+preflight_ovnfs_task_ownership() {
+  local provider expected
+  [ "$KIND" != secondmate ] || return 0
+  [ "${BACKEND:-}" != orca ] || return 0
+  teardown_owns_worktree || return 0
+  [ -d "$WT" ] || return 0
+  provider=$(fm_workplace_provider_for_meta "$META") || {
+    echo "error: could not read the workplace provider recorded for task $ID; refusing teardown" >&2
+    return 1
+  }
+  [ "$provider" = ovnfs ] || return 0
+  expected=$(fm_workplace_required_id "$META" "task $ID record for $WT") || {
+    echo "error: refusing to recycle ovnfs task $ID without a readable workplace_id" >&2
+    return 1
+  }
+  fm_workplace_owns "$PROJ" "$WT" "$ID" "$expected" ovnfs || {
+    echo "error: recorded worktree $WT is not the current ovnfs checkout owned by task $ID; refusing to release it" >&2
+    return 1
+  }
+}
+
 # Every local Firstmate state directory whose records can name a pool slot this
 # task's slot might also be; bin/fm-wake-lib.sh's fm_local_firstmate_state_dirs
 # owns the walk and what it refuses.
@@ -3128,7 +3187,7 @@ t3code_secondmate_home_shutdown_barrier() {  # <home> <task-id>
 }
 
 remove_firstmate_home() {  # <home> <label> <task-id> <backend>
-  local home=$1 label=$2 expected_id=${3:-} backend=${4:-} abs_home_path process_event_backup pool_root
+  local home=$1 label=$2 expected_id=${3:-} backend=${4:-} abs_home_path process_event_backup pool_root home_provider home_workplace_id
   [ -n "$home" ] || return 0
   [ -e "$home" ] || return 0
   abs_home_path=$(validate_firstmate_home_for_removal "$home" "$label" "$expected_id") || return 1
@@ -3152,6 +3211,23 @@ remove_firstmate_home() {  # <home> <label> <task-id> <backend>
   # Read-only strip dirs sit at state/<id>.git-hooks, and a remote secondmate's
   # own one under state/parent-route/, so search the whole state tree.
   find "$abs_home_path/state" -type d -name '*.git-hooks' -exec chmod u+w {} + 2>/dev/null || true
+  home_provider=$(fm_workplace_provider_for_path "$abs_home_path") || {
+    restore_firstmate_home_process_events "$abs_home_path" "$label" "$process_event_backup" || return $?
+    return 1
+  }
+  if [ "$home_provider" = ovnfs ]; then
+    home_workplace_id=$(fm_workplace_required_id "$abs_home_path/state/.workplace-id" "firstmate home $label") || {
+      restore_firstmate_home_process_events "$abs_home_path" "$label" "$process_event_backup" || return $?
+      return 1
+    }
+    fm_workplace_release "$FM_ROOT" "$abs_home_path" "$(basename "$abs_home_path")" 1 "$home_workplace_id" ovnfs || {
+      echo "error: ovnfs release failed for $label $abs_home_path" >&2
+      restore_firstmate_home_process_events "$abs_home_path" "$label" "$process_event_backup" || return $?
+      return 1
+    }
+    [ -z "$process_event_backup" ] || rm -rf -- "$process_event_backup"
+    return 0
+  fi
   if firstmate_home_has_treehouse_slot "$abs_home_path"; then
     command -v treehouse >/dev/null 2>&1 || {
       echo "error: treehouse command not found; cannot return $label $abs_home_path" >&2
@@ -4019,6 +4095,7 @@ fi
 # kind=secondmate: a secondmate home's own runtime lifecycle is owned by the
 # dedicated process-event and firstmate-home removal machinery further below,
 # not by task-worktree cleanup.
+preflight_ovnfs_task_ownership || exit 1
 if [ "$KIND" != secondmate ] && teardown_owns_worktree; then
   conclude_task_no_mistakes_run "$WT"
 fi
@@ -4260,10 +4337,13 @@ if [ "$BACKEND" = orca ] && [ "$KIND" != secondmate ]; then
 elif [ "$KIND" != secondmate ] && ! teardown_owns_worktree; then
   :
 elif [ -d "$WT" ] && [ "$KIND" != secondmate ]; then
-  branch=$(git -C "$WT" rev-parse --abbrev-ref HEAD 2>/dev/null || echo HEAD)
-  if [ "$branch" != "HEAD" ]; then
-    if git -C "$WT" checkout --detach -q 2>/dev/null; then
-      git -C "$WT" branch -D "$branch" >/dev/null 2>&1 || true
+  meta_workplace_provider=$(fm_workplace_provider_for_meta "$META" 2>/dev/null || true)
+  if [ "$meta_workplace_provider" != ovnfs ]; then
+    branch=$(git -C "$WT" rev-parse --abbrev-ref HEAD 2>/dev/null || echo HEAD)
+    if [ "$branch" != "HEAD" ]; then
+      if git -C "$WT" checkout --detach -q 2>/dev/null; then
+        git -C "$WT" branch -D "$branch" >/dev/null 2>&1 || true
+      fi
     fi
   fi
   # Remove our hook and environment files so a reused pool worktree cannot fire
@@ -4288,16 +4368,45 @@ elif [ -d "$WT" ] && [ "$KIND" != secondmate ]; then
     teardown_scrub_scratch_copy "$WT" || exit 1
   fi
   wt_pool_slot=0
-  fm_treehouse_pool_slot "$PROJ" "$WT" && wt_pool_slot=1
-  teardown_treehouse_return "$WT" "$PROJ" "worktree" "$post_lock_cleanup_check" || {
-    echo "error: treehouse return failed for worktree $WT; teardown aborted" >&2
+  [ -n "$meta_workplace_provider" ] || meta_workplace_provider=$(fm_workplace_provider_for_meta "$META" 2>/dev/null || true)
+  if [ -z "$meta_workplace_provider" ]; then
+    echo "error: could not read the workplace provider recorded for task $ID; refusing to release worktree $WT" >&2
     exit 1
-  }
-  # The slot is back in the pool, so this task's claim on it is spent. Dropping
-  # it here - and only after a return that succeeded - keeps a returned slot
-  # unclaimed until its next holder claims it, and leaves the claim in place
-  # whenever the return did not actually happen.
-  fm_treehouse_slot_owner_release "$WT" "$ID"
+  fi
+  if [ "$meta_workplace_provider" = ovnfs ]; then
+    meta_workplace_id=$(fm_workplace_required_id "$META" "task $ID record for $WT") || {
+      echo "error: refusing to release ovnfs worktree $WT without a recorded workplace_id" >&2
+      exit 1
+    }
+    fm_workplace_owns "$PROJ" "$WT" "$ID" "$meta_workplace_id" ovnfs || {
+      echo "error: recorded worktree $WT is not an ovnfs checkout owned by task $ID; refusing to release it" >&2
+      exit 1
+    }
+    release_force=0
+    if [ "$KIND" = scout ] || [ "$FORCE" = "--force" ]; then
+      release_force=1
+    fi
+    if [ "$release_force" = 0 ]; then
+      fm_workplace_prepare_release_ref "$PROJ" "$WT" "$ID" || exit 1
+    fi
+    if ! fm_workplace_release "$PROJ" "$WT" "$ID" "$release_force" "$meta_workplace_id" ovnfs; then
+      fm_workplace_cleanup_tracking_ref "$PROJ" "$ID" || true
+      echo "error: ovnfs release failed for worktree $WT; teardown aborted" >&2
+      exit 1
+    fi
+    fm_workplace_cleanup_tracking_ref "$PROJ" "$ID" || true
+  else
+    fm_treehouse_pool_slot "$PROJ" "$WT" && wt_pool_slot=1
+    teardown_treehouse_return "$WT" "$PROJ" "worktree" "$post_lock_cleanup_check" || {
+      echo "error: treehouse return failed for worktree $WT; teardown aborted" >&2
+      exit 1
+    }
+    # The slot is back in the pool, so this task's claim on it is spent. Dropping
+    # it here - and only after a return that succeeded - keeps a returned slot
+    # unclaimed until its next holder claims it, and leaves the claim in place
+    # whenever the return did not actually happen.
+    fm_treehouse_slot_owner_release "$WT" "$ID"
+  fi
   if [ "$wt_pool_slot" = 1 ]; then
     teardown_note_dirty_return "$WT"
     teardown_destroy_pool_slot "$WT" "$PROJ" "worktree"

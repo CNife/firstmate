@@ -10,7 +10,7 @@ Firstmate requires Herdr protocol 14 or newer.
 Broad backend verification covers versions 0.7.1, 0.7.3, 0.7.4, 0.7.5, and 0.8.0.
 Protocol-16 features remain gated by availability.
 Default-on presentation spaces have a higher floor of Herdr 0.8.0 for the reason given under [Presentation spaces](#presentation-spaces).
-Herdr provides the terminal session while Treehouse continues to provide task worktrees.
+Herdr provides the terminal session while the selected workplace provider (`ovnfs` by default, or `treehouse`) supplies task worktrees.
 [`configuration.md`](configuration.md#runtime-backend-configbackend--fm_backend) owns shared backend selection and metadata semantics.
 
 ## Find a topic
@@ -369,10 +369,11 @@ Once the exact pane is confirmed gone, teardown retires the task's own journal w
 
 ### Restart recovery
 
-A fresh task leases its task copy durably with `treehouse get --lease` and then moves the pane's top-level shell into it.
-Herdr restores a pane from the cwd of that top-level shell, and the pane's `cwd` field does not follow the nested shell an interactive `treehouse get` opens, so a restart would otherwise reopen the worker in the primary clone.
-The lease outlives the pane: teardown closes the exact pane before it returns the lease, because returning the copy ends the pane's top-level shell and Herdr would then remove the pane outside the focus-preserving close.
-An aborted spawn returns the lease only when Herdr confirms the task pane gone and the copy holds no uncommitted work; otherwise it names the `treehouse return --force` command.
+A fresh task creates its isolated checkout through the selected workplace provider (`ovnfs` by default, or `treehouse`), and then moves the pane's top-level shell into it.
+When Treehouse is selected, the task leases its copy durably with `treehouse get --lease`.
+Herdr restores a pane from the cwd of that top-level shell, and the pane's `cwd` field does not follow the nested shell an interactive `treehouse get` opens when Treehouse is selected, so a restart would otherwise reopen the worker in the primary clone.
+With Treehouse selected, the lease outlives the pane: teardown closes the exact pane before it returns the lease, because returning the copy ends the pane's top-level shell and Herdr would then remove the pane outside the focus-preserving close.
+An aborted spawn releases the workplace copy only when Herdr confirms the task pane gone and the copy holds no uncommitted work; Treehouse names its `treehouse return --force` fallback, while OVNFS releases only through its recorded instance ID.
 
 Recovery is deliberately conservative and presentation-only.
 A control-plane Herdr reclaim uses the flat container shape rather than presentation projection: projection is presentation-only and never endpoint or ownership authority, and flat is the documented fallback for recoveries that cannot bind exactly.

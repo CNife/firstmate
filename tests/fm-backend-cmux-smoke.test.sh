@@ -35,6 +35,7 @@ PING_STATE=$(fm_backend_cmux_ping_state)
 
 # shellcheck source=tests/cmux-test-safety.sh
 . "$ROOT/tests/cmux-test-safety.sh"
+export FM_WORKPLACE_PROVIDER=treehouse
 
 WS1=""
 WS2=""
