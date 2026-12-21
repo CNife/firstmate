@@ -27,7 +27,7 @@ fm_workplace_config_file() {
 }
 
 fm_workplace_provider() {
-  local value= source= file
+  local value='' source='' file=''
   if [ -n "${FM_WORKPLACE_PROVIDER:-}" ]; then
     value=$FM_WORKPLACE_PROVIDER
     source=FM_WORKPLACE_PROVIDER
@@ -143,9 +143,9 @@ EOF
 }
 
 fm_workplace_has_origin_config() { # <git-dir>
-  local worktree=$1 config origin key seen=$'\n'
+  local worktree=$1 config origin seen=$'\n'
   git -C "$worktree" config --get-regexp '^remote\.origin\.' >/dev/null 2>&1 && return 0
-  while IFS=$'\t' read -r origin key; do
+  while IFS=$'\t' read -r origin _; do
     case $origin in file:*) config=${origin#file:} ;; *) continue ;; esac
     [ -f "$config" ] || continue
     case $seen in *$'\n'"$config"$'\n'*) continue ;; esac
@@ -172,7 +172,7 @@ fm_workplace_default_branch() { # <dir>
 }
 
 fm_workplace_resolve_base_commit() { # <project> [<base-branch>] [<mode>]
-  local project=$1 base=${2:-} mode=${3:-} default target expected reset_ref actual config_dir
+  local project=$1 base=${2:-} mode=${3:-} default target expected actual config_dir
   local primary_rev ahead behind
   [ -d "$project" ] || {
     echo "error: workplace project '$project' is not a directory" >&2
@@ -218,7 +218,7 @@ fm_workplace_resolve_base_commit() { # <project> [<base-branch>] [<mode>]
   config_dir=$(fm_workplace_config_dir 2>/dev/null || true)
   if [ -z "$base" ] && [ -n "$config_dir" ] && [ -e "$config_dir/spawn-base-primary-checkout" ]; then
     case "$mode" in
-      no-mistakes | direct-PR) ;;
+      no-mistakes | direct-PR | push-to-main) ;;
       *)
         primary_rev=$(git -C "$project" rev-parse --verify --quiet "refs/heads/$default^{commit}" 2>/dev/null || true)
         if [ -n "$primary_rev" ]; then
@@ -452,6 +452,36 @@ fm_workplace_owns() { # <project> <wt> <name> <expected-instance-id> [<provider>
       return 1
       ;;
   esac
+}
+
+fm_workplace_validate_home() { # <source> <home> <name> <marker> [<record>]
+  local source=$1 home=$2 name=$3 marker=$4 record=${5:-} record_provider='' provider expected record_id current
+  if [ -n "$record" ] && { [ -e "$record" ] || [ -L "$record" ]; }; then
+    record_provider=$(fm_workplace_provider_for_meta "$record") || return 1
+  fi
+  provider=$(fm_workplace_provider_for_path "$home") || return 1
+  if [ "$record_provider" = ovnfs ] || [ "$provider" = ovnfs ]; then
+    if [ -n "$record_provider" ] && [ "$record_provider" != ovnfs ]; then
+      echo "error: record $record names workplace=$record_provider, but firstmate home $home is an ovnfs checkout" >&2
+      return 1
+    fi
+    expected=$(fm_workplace_required_id "$marker" "firstmate home $home") || return 1
+    if [ -n "$record" ] && { [ -e "$record" ] || [ -L "$record" ]; }; then
+      record_id=$(fm_workplace_required_id "$record" "firstmate record $record") || return 1
+      if [ "$record_id" != "$expected" ]; then
+        echo "error: firstmate home $home marker id $expected differs from recorded workplace_id $record_id in $record" >&2
+        return 1
+      fi
+    fi
+    current=$(fm_workplace_instance_id "$source" "$name" "$home") || {
+      echo "error: firstmate home $home ($name) is not registered to source $source in ovnfs" >&2
+      return 1
+    }
+    if [ "$current" != "$expected" ]; then
+      echo "error: firstmate home $home instance changed (recorded $expected, found $current); refusing" >&2
+      return 1
+    fi
+  fi
 }
 
 fm_workplace_tracking_ref() { # <task-id>

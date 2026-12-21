@@ -410,6 +410,11 @@ acquire_treehouse_home() {
       fm_workplace_release "$FM_ROOT" "$home" "$id" 1 "$wid" ovnfs >/dev/null 2>&1 || true
       return 1
     fi
+    if ! fm_workplace_validate_home "$FM_ROOT" "$home" "$id" "$home/state/.workplace-id"; then
+      echo "error: ovnfs home $home failed instance ownership validation after recording its marker" >&2
+      fm_workplace_release "$FM_ROOT" "$home" "$id" 1 "$wid" ovnfs >/dev/null 2>&1 || true
+      return 1
+    fi
   else
     home=$(fm_workplace_acquire "$FM_ROOT" "$id") || {
       echo "error: treehouse get --lease failed to lease a firstmate home" >&2
