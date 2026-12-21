@@ -1771,7 +1771,7 @@ unpushed_patches_are_in_pr_head() {
       | sort -u
   ) || return 1
   [ -n "$pr_patch_ids" ] || return 1
-  unpushed=$(git -C "$WT" log --format=%H HEAD --not --exclude='no-mistakes/*' --remotes -- 2>/dev/null) || return 1
+  unpushed=$(git -C "$WT" log --format=%H HEAD --not --exclude='no-mistakes/*' --exclude='ovnfs/*' --remotes -- 2>/dev/null) || return 1
   [ -n "$unpushed" ] || return 1
   while IFS= read -r commit; do
     [ -n "$commit" ] || continue
@@ -2322,7 +2322,7 @@ validate_worktree_teardown_safety() {
     return 0
   fi
 
-  if ! unpushed_raw=$(git -C "$WT" log --oneline HEAD --not --exclude='no-mistakes/*' --remotes -- 2>/dev/null); then
+  if ! unpushed_raw=$(git -C "$WT" log --oneline HEAD --not --exclude='no-mistakes/*' --exclude='ovnfs/*' --remotes -- 2>/dev/null); then
     if worktree_safety_blocked_by_lock "commits not on a remote"; then
       return "$TEARDOWN_WORKTREE_SAFETY_LOCK_BLOCKED"
     fi
@@ -2336,7 +2336,7 @@ validate_worktree_teardown_safety() {
     # The task's processes are still running, so edits may have arrived during
     # the wait; the refusals below act on this fresh read.
     read_worktree_dirt || return
-    if ! unpushed_raw=$(git -C "$WT" log --oneline HEAD --not --exclude='no-mistakes/*' --remotes -- 2>/dev/null); then
+    if ! unpushed_raw=$(git -C "$WT" log --oneline HEAD --not --exclude='no-mistakes/*' --exclude='ovnfs/*' --remotes -- 2>/dev/null); then
       if worktree_safety_blocked_by_lock "commits not on a remote"; then
         return "$TEARDOWN_WORKTREE_SAFETY_LOCK_BLOCKED"
       fi
@@ -2851,6 +2851,17 @@ preflight_ovnfs_task_ownership() {
   }
 }
 
+preflight_ovnfs_home_ownership() {
+  local home
+  [ "$KIND" = secondmate ] || return 0
+  home=${HOME_PATH:-${WT:-}}
+  [ -n "$home" ] && [ -d "$home" ] || return 0
+  fm_workplace_validate_home "$FM_ROOT" "$home" "$ID" "$home/state/.workplace-id" "$META" || {
+    echo "error: secondmate home $home failed OVNFS home instance validation; refusing teardown" >&2
+    return 1
+  }
+}
+
 # Every local Firstmate state directory whose records can name a pool slot this
 # task's slot might also be; bin/fm-wake-lib.sh's fm_local_firstmate_state_dirs
 # owns the walk and what it refuses.
@@ -3220,7 +3231,7 @@ remove_firstmate_home() {  # <home> <label> <task-id> <backend>
       restore_firstmate_home_process_events "$abs_home_path" "$label" "$process_event_backup" || return $?
       return 1
     }
-    fm_workplace_release "$FM_ROOT" "$abs_home_path" "$(basename "$abs_home_path")" 1 "$home_workplace_id" ovnfs || {
+    fm_workplace_release "$FM_ROOT" "$abs_home_path" "${expected_id:-$(basename "$abs_home_path")}" 1 "$home_workplace_id" ovnfs || {
       echo "error: ovnfs release failed for $label $abs_home_path" >&2
       restore_firstmate_home_process_events "$abs_home_path" "$label" "$process_event_backup" || return $?
       return 1
@@ -3931,6 +3942,8 @@ remove_secondmate_registry_entry() {
   return "$rc"
 }
 
+preflight_ovnfs_task_ownership || exit 1
+preflight_ovnfs_home_ownership || exit 1
 require_exclusive_task_worktree_slot || exit 1
 require_owned_task_worktree_slot || exit 1
 
@@ -4095,7 +4108,6 @@ fi
 # kind=secondmate: a secondmate home's own runtime lifecycle is owned by the
 # dedicated process-event and firstmate-home removal machinery further below,
 # not by task-worktree cleanup.
-preflight_ovnfs_task_ownership || exit 1
 if [ "$KIND" != secondmate ] && teardown_owns_worktree; then
   conclude_task_no_mistakes_run "$WT"
 fi
