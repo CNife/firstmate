@@ -482,7 +482,7 @@ cmd_note() {
         shift 2
         ;;
       --) shift; break ;;
-      -h|--help) die "usage: fm-inbox.sh note [--request-id <id>] [--json] [--] <text>... (or: note -)" ;;
+      -h|--help) printf 'usage: fm-inbox.sh note [--request-id <id>] [--json] [--] <text>... (or: note -)\n'; exit 0 ;;
       *) break ;;
     esac
   done
@@ -500,10 +500,13 @@ cmd_note() {
 
 cmd_announce() {
   local json=0 id summary path state rc=0
-  if [ "${1:-}" = "--json" ]; then
-    json=1
-    shift
-  fi
+  while [ "$#" -gt 0 ]; do
+    case "$1" in
+      --json) json=1; shift ;;
+      -h|--help) printf 'usage: fm-inbox.sh announce [--json] <id>\n'; exit 0 ;;
+      *) break ;;
+    esac
+  done
   id=${1:-}
   [ -n "$id" ] || die "usage: fm-inbox.sh announce [--json] <id>"
   valid_note_id "$id" || die "invalid note id"
@@ -592,7 +595,7 @@ cmd_reply() {
   while [ "$#" -gt 0 ]; do
     case "$1" in
       --json) json=1; shift ;;
-      -h|--help) die "usage: fm-inbox.sh reply [--json] [--] <id> <text>... (or: reply [--json] <id> -)" ;;
+      -h|--help) printf 'usage: fm-inbox.sh reply [--json] [--] <id> <text>... (or: reply [--json] <id> -)\n'; exit 0 ;;
       --) literal=1; shift; break ;;
       --*) die "unknown option for reply: $1" ;;
       *) break ;;
@@ -602,7 +605,7 @@ cmd_reply() {
   [ -n "$id" ] || die "usage: fm-inbox.sh reply [--json] [--] <id> <text>... (or: reply [--json] <id> -)"
   if [ "$literal" -eq 0 ]; then
     case "$id" in
-      -h|--help) die "usage: fm-inbox.sh reply [--json] [--] <id> <text>... (or: reply [--json] <id> -)" ;;
+      -h|--help) printf 'usage: fm-inbox.sh reply [--json] [--] <id> <text>... (or: reply [--json] <id> -)\n'; exit 0 ;;
       --*) die "unknown option for reply: $id" ;;
     esac
   fi
@@ -612,7 +615,7 @@ cmd_reply() {
   fi
   if [ "$literal" -eq 0 ]; then
     case "$1" in
-      -h|--help) die "usage: fm-inbox.sh reply [--json] [--] <id> <text>... (or: reply [--json] <id> -)" ;;
+      -h|--help) printf 'usage: fm-inbox.sh reply [--json] [--] <id> <text>... (or: reply [--json] <id> -)\n'; exit 0 ;;
       -)
         [ "$#" -eq 1 ] || die "usage: fm-inbox.sh reply [--json] <id> -"
         from_stdin=1
@@ -688,7 +691,7 @@ cmd_receipts() {
       --all-pending) all_pending=1; shift ;;
       --all-handled) all_handled=1; shift ;;
       --all-replies) all_replies=1; shift ;;
-      -h|--help) die "usage: fm-inbox.sh receipts [--after <cursor>] [--all-pending] [--all-handled] [--all-replies]" ;;
+      -h|--help) printf 'usage: fm-inbox.sh receipts [--after <cursor>] [--all-pending] [--all-handled] [--all-replies]\n'; exit 0 ;;
       --*) die "unknown option for receipts: $1" ;;
       *) die "usage: fm-inbox.sh receipts [--after <cursor>] [--all-pending] [--all-handled] [--all-replies]" ;;
     esac
@@ -869,6 +872,10 @@ PY
 }
 
 cmd_ready() {
+  if [ "${1:-}" = "-h" ] || [ "${1:-}" = "--help" ]; then
+    printf 'usage: fm-inbox.sh ready\n'
+    exit 0
+  fi
   [ "$#" -eq 0 ] || die "usage: fm-inbox.sh ready"
   need_python
   # shellcheck source=bin/fm-session-lock-lib.sh
