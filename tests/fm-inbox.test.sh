@@ -555,13 +555,20 @@ nid=${nid%%$'\n'*}
 # reply -h / --help prints usage and records nothing
 help_reply_code=0
 help_reply=$(run_inbox "$home" reply --help 2>&1) || help_reply_code=$?
-expect_code 1 "$help_reply_code" "reply --help exits 1 with usage"
+expect_code 0 "$help_reply_code" "reply --help exits 0 with usage"
 assert_contains "$help_reply" "usage: fm-inbox.sh reply" "reply --help outputs usage"
 
 help_reply_id_code=0
 help_reply_id=$(run_inbox "$home" reply "$nid" --help 2>&1) || help_reply_id_code=$?
-expect_code 1 "$help_reply_id_code" "reply <id> --help exits 1 with usage"
+expect_code 0 "$help_reply_id_code" "reply <id> --help exits 0 with usage"
 assert_contains "$help_reply_id" "usage: fm-inbox.sh reply" "reply <id> --help outputs usage"
+
+for sub in note announce receipts ready; do
+  help_sub_code=0
+  help_sub=$(run_inbox "$home" "$sub" --help 2>&1) || help_sub_code=$?
+  expect_code 0 "$help_sub_code" "$sub --help exits 0 with usage"
+  assert_contains "$help_sub" "usage: fm-inbox.sh $sub" "$sub --help outputs usage"
+done
 
 # verify no reply was recorded by the help call
 assert_absent "$home/state/inbox/.replies/$nid" "reply --help must never record a reply"
