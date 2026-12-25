@@ -429,6 +429,57 @@ test_ovnfs_brief_and_provider_for_meta() {
   pass "OVNFS brief wording and legacy meta provider resolution are correct"
 }
 
+test_originless_spawn_from_home_and_arbitrary_cwd() {
+  local case_dir home project fakebin id_home id_any out rc probe
+  case_dir="$TMP_ROOT/originless-spawn-cwd"
+  home="$case_dir/home"
+  project="$case_dir/project"
+  id_home=originless-home
+  id_any=originless-any
+  mkdir -p "$home/data/$id_home" "$home/data/$id_any" "$home/projects" "$home/state" "$home/config" \
+    "$case_dir/fake" "$case_dir/state" "$case_dir/root" "$case_dir/any-cwd"
+  fakebin=$(make_spawn_fakebin "$case_dir/fake")
+  make_fake_ovnfs "$fakebin"
+  printf 'codex\n' > "$home/config/crew-harness"
+  fm_test_spawn_brief "$home" "$id_home"
+  fm_test_spawn_brief "$home" "$id_any"
+  new_project "$project"
+  git -C "$home" init -q -b main
+  git -C "$home" remote add origin "https://example.invalid/home.git"
+  git -C "$project" config include.path ovnfs-remotes
+  cat > "$project/.git/ovnfs-remotes" <<'EOF'
+# Written by ovnfs: one remote per live checkout of this repository.
+[remote "ovnfs/prior-task"]
+	url = /nonexistent/ovnfs/git/prior-task
+	fetch = +HEAD:refs/remotes/ovnfs/prior-task/HEAD
+	tagOpt = --no-tags
+	pruneTags = false
+	followRemoteHEAD = never
+EOF
+  ! git -C "$project" remote get-url origin >/dev/null 2>&1 \
+    || fail "fixture unexpectedly configured an origin remote"
+  probe=$( cd "$home" && FM_HOME="$home" FM_CONFIG_OVERRIDE="$home/config" \
+    /usr/bin/bash -c '. "$1"; if fm_workplace_has_origin_config "$2"; then echo yes; else echo no; fi' _ "$LIB" "$project" )
+  [ "$probe" = no ] \
+    || fail "origin probe from the home cwd mistook the home repository or ovnfs remotes for project origin"
+  rc=0
+  out=$( cd "$home" && FAKE_OVNFS_STATE="$case_dir/state" FAKE_OVNFS_ROOT="$case_dir/root" \
+    fm_test_run_spawn "$home" "$case_dir/root/$id_home" "$fakebin" "$id_home" "$project" --mode local-only --yolo off 2>&1 ) || rc=$?
+  expect_code 0 "$rc" "a no-origin local-only project must spawn from the home cwd"$'\n'"$out"
+  assert_contains "$out" "spawned $id_home" "spawn from the home cwd did not report success"
+  assert_grep "worktree=$case_dir/root/$id_home" "$home/state/$id_home.meta" \
+    "spawn from the home cwd did not record its worktree"
+  rc=0
+  out=$( cd "$case_dir/any-cwd" && FAKE_OVNFS_STATE="$case_dir/state" FAKE_OVNFS_ROOT="$case_dir/root" \
+    fm_test_run_spawn "$home" "$case_dir/root/$id_any" "$fakebin" "$id_any" "$project" --mode local-only --yolo off 2>&1 ) || rc=$?
+  expect_code 0 "$rc" "a no-origin local-only project must spawn from an arbitrary cwd"$'\n'"$out"
+  assert_contains "$out" "spawned $id_any" "spawn from an arbitrary cwd did not report success"
+  assert_grep "worktree=$case_dir/root/$id_any" "$home/state/$id_any.meta" \
+    "spawn from an arbitrary cwd did not record its worktree"
+  [ ! -e "$project/.git/FETCH_HEAD" ] || fail "spawn fetched origin for a project with no origin"
+  pass "a no-origin local-only project with ovnfs remotes spawns from the home cwd and any cwd"
+}
+
 test_treehouse_explicit_provider() {
   local case_dir home fakebin path wt out
   case_dir="$TMP_ROOT/treehouse-provider"
@@ -510,6 +561,7 @@ fm_test_run \
   test_release_checks \
   test_spawn_refuses_missing_instance_id \
   test_ovnfs_brief_and_provider_for_meta \
+  test_originless_spawn_from_home_and_arbitrary_cwd \
   test_treehouse_explicit_provider \
   test_spawn_done_merge_teardown \
   test_secondmate_home_seed_records_instance_id
