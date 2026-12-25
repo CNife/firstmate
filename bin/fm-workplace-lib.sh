@@ -143,10 +143,21 @@ EOF
 }
 
 fm_workplace_has_origin_config() { # <git-dir>
-  local worktree=$1 config origin seen=$'\n'
+  # Resolved remote.origin.* variables cover Git's effective include/includeIf chain; raw headers are also detected in the worktree config and any included file Git names through another variable. Git cannot enumerate a variable-less included file, so an empty origin section that is its only content remains indistinguishable from absence and intentionally proceeds rather than reimplementing Git's config parser. Relative --show-origin paths are resolved against the repository, never the caller's cwd.
+  local worktree=$1 config origin base='' seen=$'\n'
   git -C "$worktree" config --get-regexp '^remote\.origin\.' >/dev/null 2>&1 && return 0
   while IFS=$'\t' read -r origin _; do
     case $origin in file:*) config=${origin#file:} ;; *) continue ;; esac
+    case $config in
+      /*) ;;
+      *)
+        if [ -z "$base" ]; then
+          base=$(git -C "$worktree" rev-parse --show-toplevel 2>/dev/null || git -C "$worktree" rev-parse --absolute-git-dir 2>/dev/null || true)
+        fi
+        [ -n "$base" ] || continue
+        config="$base/$config"
+        ;;
+    esac
     [ -f "$config" ] || continue
     case $seen in *$'\n'"$config"$'\n'*) continue ;; esac
     seen+="$config"$'\n'
