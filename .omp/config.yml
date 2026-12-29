@@ -1,0 +1,9 @@
+modelRoles:
+  default: magpie/group/deepseek-v4.1-flash-router:auto
+  advisor: openai-codex/gpt-6.3-astra:low
+advisor:
+  enabled: false
+retry:
+  fallbackChains:
+    advisor:
+      - magpie/group/glm-5-3-router:high
