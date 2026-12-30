@@ -1,33 +1,5 @@
 #!/usr/bin/env bash
-# shellcheck disable=SC2016 # single-quoted snippets expand their positional parameters in the child shell
-# tests/fm-workplace-ovnfs-hc-live-e2e.test.sh - live end-to-end checks for the
-# real ovnfs workplace and real hc task-terminal paths, with no fake ovnfs or
-# hc binary anywhere in this suite.
-#
-# Covered:
-#   - a same-name checkout makes a real fm-spawn.sh --backend hc fail before any
-#     terminal exists, under FM_HC_KEEP_TASKS=0 and FM_HC_KEEP_TASKS=1;
-#   - fm_workplace_new_ovnfs creates a real ovnfs checkout and a real hc terminal
-#     starts exactly in that checkout, then both hc and ovnfs cleanup leave no
-#     terminal or checkout behind;
-#   - a stale fusermount3 EPERM line in an isolated state's serve.log does not
-#     turn an ordinary real ovnfs new failure into a fuse-diagnostic report;
-#     OVNFS_STATE also selects where the client finds admin.sock, so the
-#     isolated state links the running host daemon's sockets into place.
-#
-# Coverage gap: the transient kernel `fusermount3: mount failed: Operation not
-# permitted` bounded retry and the persistent-failure diagnostic branch in
-# bin/fm-workplace-lib.sh cannot be reproduced deterministically without a mock
-# or root kernel fault injection, so automated integration tests do not cover
-# those paths.
-#
-# The real hc session lives in a lab owned by bin/fm-hc-lab.sh: a unique
-# fm-hclab-* HC_SESSION, scratch XDG roots, a pinned FM_HC_SOCKET, and a
-# fleet-state tripwire. The captain's own core session is never touched. The
-# host ovnfs.service daemon is never stopped or restarted: every checkout check
-# uses that running daemon, and the stale-log check redirects only OVNFS_STATE
-# to a temporary directory whose serve.log is stale and whose socket links
-# point at the host daemon.
+# shellcheck disable=SC2016
 set -u
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -137,7 +109,6 @@ run_spawn_hc() {
     --backend hc --mode local-only --yolo off 2>&1
 }
 
-# Scenario 1: same-name checkout exists; real spawn must fail before terminal.
 TEST_NAMES+=("$EXISTS_ID")
 pre_path=$(ovnfs new --name "$EXISTS_ID" --rev "$BASE_REV" "$PROJECT_REAL") \
   || fail "could not pre-create the real ovnfs checkout $EXISTS_ID"
@@ -157,12 +128,10 @@ done
 pass "real hc spawn refuses a same-name checkout with zero terminals (keep=0 and keep=1)"
 ovnfs rm "$EXISTS_ID" --force \
   || fail "real ovnfs rm failed for pre-created $EXISTS_ID"
-# shellcheck disable=SC2329 # invoked indirectly by wait_for
+# shellcheck disable=SC2329
 pre_checkout_gone() { [ ! -e "$pre_path" ]; }
 wait_for 10 pre_checkout_gone || fail "ovnfs rm left checkout directory $pre_path behind"
 
-# Scenario 2: real fm_workplace_new_ovnfs + real hc terminal at the checkout,
-# then hc and ovnfs cleanup leave nothing behind.
 TEST_NAMES+=("$OK_ID")
 wt=$(env FM_HOME="$FM_HOME_DIR" \
   FM_CONFIG_OVERRIDE="$FM_HOME_DIR/config" HOME="$REAL_HOME" \
@@ -186,7 +155,7 @@ ADDR=$(fm_backend_hc_create_task "$HC_TEST_SES" "$OK_LABEL" "$WT_REAL" "$PROJECT
 TARGET="$HC_TEST_SES:$ADDR"
 fm_backend_target_exists hc "$TARGET" "$OK_LABEL" \
   || fail "real hc terminal $TARGET does not exist under label $OK_LABEL"
-# shellcheck disable=SC2329 # invoked indirectly by wait_for
+# shellcheck disable=SC2329
 path_matches() {
   [ "$(fm_backend_hc_current_path "$TARGET" "$OK_LABEL")" = "$WT_REAL" ]
 }
@@ -199,17 +168,13 @@ fm_backend_kill hc "$TARGET" || fail "could not close real hc terminal $TARGET"
 
 ovnfs rm "$OK_ID" --force \
   || fail "real ovnfs rm failed for $OK_ID"
-# shellcheck disable=SC2329 # invoked indirectly by wait_for
+# shellcheck disable=SC2329
 checkout_gone() { [ ! -e "$WT_REAL" ]; }
 wait_for 10 checkout_gone || fail "ovnfs rm left checkout directory $WT_REAL behind"
 [ "$(ovnfs ls --json | jq -r --arg n "$OK_ID" '[.checkouts[]? | select(.name == $n)] | length')" = 0 ] \
   || fail "ovnfs rm left checkout $OK_ID registered"
 pass "real ovnfs checkout and hc terminal share the exact checkout cwd and clean up completely"
 
-# Scenario 3: isolated real ovnfs state carrying an old serve.log fuse line must
-# not misdiagnose a fresh non-fuse failure. OVNFS_STATE does affect where the
-# client looks for admin.sock, so the isolated state links the host daemon's
-# sockets beside its stale serve.log; the host daemon and its log stay untouched.
 HOST_OVNFS_STATE=${OVNFS_STATE:-${XDG_STATE_HOME:-$REAL_HOME/.local/state}/ovnfs}
 [ -S "$HOST_OVNFS_STATE/admin.sock" ] \
   || fail "host ovnfs admin.sock not found at $HOST_OVNFS_STATE/admin.sock"
@@ -239,13 +204,11 @@ assert_not_contains "$out" "findmnt -T" \
 assert_not_contains "$out" "diagnostic: fusermount3 EPERM persisted" \
   "stale serve.log fuse line made a non-fuse failure print the EPERM diagnostic"
 ovnfs rm "$STALE_ID" --force || fail "real ovnfs rm failed for pre-created $STALE_ID"
-# shellcheck disable=SC2329 # invoked indirectly by wait_for
+# shellcheck disable=SC2329
 stale_checkout_gone() { [ ! -e "$pre_path" ]; }
 wait_for 10 stale_checkout_gone || fail "ovnfs rm left checkout directory $pre_path behind"
 pass "stale serve.log fuse line does not misdiagnose a real non-fuse ovnfs failure"
 
-# Final cleanup verification: no host test checkouts, no lab terminals, and no
-# surviving isolated hc processes or lab directory.
 for name in ${TEST_NAMES[@]+"${TEST_NAMES[@]}"}; do
   [ "$(ovnfs ls --json | jq -r --arg n "$name" '[.checkouts[]? | select(.name == $n)] | length')" = 0 ] \
     || fail "host ovnfs still lists test checkout $name"
@@ -256,7 +219,7 @@ hc_test_safe_teardown "$ROOT" "$HC_TEST_SES" || fail "hc lab teardown failed for
 [ ! -e "$HC_LAB_DIR" ] || fail "hc lab directory survived teardown: $HC_LAB_DIR"
 [ ! -e "$HC_TEST_SOCK" ] || fail "hc lab socket survived teardown: $HC_TEST_SOCK"
 unset HC_SESSION FM_HC_SOCKET
-# shellcheck disable=SC2009 # the match is on the process ENVIRONMENT (HC_SESSION), which pgrep -f cannot read.
+# shellcheck disable=SC2009
 remaining=$(ps ewwax -o pid=,command= 2>/dev/null \
   | grep -E "(^|[[:space:]])HC_SESSION=${HC_TEST_SES}([[:space:]]|$)" || true)
 [ -z "$remaining" ] || fail "isolated hc session processes survived teardown: $remaining"
