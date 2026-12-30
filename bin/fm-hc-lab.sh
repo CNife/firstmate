@@ -57,12 +57,10 @@
 # Lab-named directories never count as live, and where the lock holder cannot
 # be proven (no /proc/locks, no resolvable binary, a foreign user's core)
 # nothing does.
-# Two ordinary setups still go unrecognized, so a live core's own
+# One ordinary setup still goes unrecognized, so a live core's own
 # terminals.json rewrite trips teardown there, though no lab write is ever
 # hidden: FM_HC_BIN naming a different build than the running core (or a core
-# whose binary an upgrade replaced, so its exe reads "(deleted)"), and a
-# filesystem such as btrfs or overlayfs, where the device /proc/locks prints
-# differs from the device stat reports.
+# whose binary an upgrade replaced, so its exe reads "(deleted)").
 # A recognized live core also writes other files in its own folder that stay
 # compared, so they still trip teardown: screens/<terminal>.snap when one of
 # its terminals ends, holder.log on its first terminal, and possibly execs/
@@ -226,11 +224,45 @@ fm_hclab_fleet_state_recorded() ( # <roots-file> <live-file>
   done | LC_ALL=C sort
 )
 
+# fm_hclab_lock_keys: candidate /proc/locks dev:inode keys for a lock file.
+# stat's st_dev differs from the device /proc/locks prints on filesystems such
+# as btrfs, where stat reports a per-subvolume anon device; the longest mount
+# prefix in /proc/self/mountinfo supplies the kernel superblock device too.
+fm_hclab_lock_keys() ( # <lock-file> <inode>
+  local lock=$1 ino=$2 id dev
+  id=$(stat -c '%d %i' "$lock" 2>/dev/null) || return 1
+  dev=${id% *}
+  printf '%02x:%02x:%s\n' \
+    $(( ((dev >> 8) & 0xfff) | ((dev >> 32) & ~0xfff) )) \
+    $(( (dev & 0xff) | ((dev >> 12) & ~0xff) )) "$ino"
+  awk -v p="$lock" -v ino="$ino" '
+    function unesc(s) {
+      gsub(/\\040/, " ", s); gsub(/\\011/, "\t", s)
+      gsub(/\\012/, "\n", s); gsub(/\\134/, "\\", s)
+      return s
+    }
+    {
+      mnt = unesc($5)
+      if ((p == mnt || index(p, mnt "/") == 1) && length(mnt) > best) {
+        best = length(mnt); dev = $3
+      }
+    }
+    END {
+      if (dev == "") exit
+      split(dev, part, ":")
+      major = part[1]; minor = part[2]
+      sub(/^0+/, "", major); if (major == "") major = "0"
+      sub(/^0+/, "", minor); if (minor == "") minor = "0"
+      printf "%02x:%02x:%s\n", major + 0, minor + 0, ino
+    }
+  ' /proc/self/mountinfo
+)
+
 # fm_hclab_live_sessions: "<pid> <session-dir>" for each real session whose
 # core.lock is proven live, sorted. /proc/locks names the flock holder
 # without taking the lock, which a probe would steal from a starting core.
 fm_hclab_live_sessions() ( # <roots-file>
-  local root lock id dev ino key pid fd core
+  local root lock id ino keys pid fd core
   [ -r /proc/locks ] || return 0
   core=$(fm_hclab_bin 2>/dev/null) && core=$(realpath "$core" 2>/dev/null) || return 0
   while IFS= read -r root; do
@@ -238,12 +270,13 @@ fm_hclab_live_sessions() ( # <roots-file>
       [ -f "$lock" ] || continue
       case "${lock%/core.lock}" in "$root"/fm-hclab-*) continue ;; esac
       id=$(stat -c '%d %i' "$lock" 2>/dev/null) || continue
-      dev=${id% *} ino=${id#* }
-      # /proc/locks prints the device as glibc major():minor() in hex.
-      key=$(printf '%02x:%02x:%s' \
-        $(( ((dev >> 8) & 0xfff) | ((dev >> 32) & ~0xfff) )) \
-        $(( (dev & 0xff) | ((dev >> 12) & ~0xff) )) "$ino")
-      awk -v k="$key" '$2 == "FLOCK" && $4 == "WRITE" && $6 == k { print $5 }' /proc/locks |
+      ino=${id#* }
+      keys=$(fm_hclab_lock_keys "$lock" "$ino") || continue
+      awk -v keys="$keys" '
+        BEGIN { n = split(keys, k, "\n") }
+        $2 == "FLOCK" && $4 == "WRITE" {
+          for (i = 1; i <= n; i++) if ($6 == k[i]) { print $5; break }
+        }' /proc/locks |
       while IFS= read -r pid; do
         [ "$(realpath "/proc/$pid/exe" 2>/dev/null)" = "$core" ] || continue
         for fd in "/proc/$pid/fd/"*; do
