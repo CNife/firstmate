@@ -5998,14 +5998,17 @@ EOF
   hc)
     HC_CWD=$PROJ_ABS
     HC_SES=$(fm_backend_hc_container_ensure) || exit 1
-    if [ "${FM_HC_KEEP_TASKS:-}" = 1 ]; then
+    if [ "$SPAWN_WORKPLACE_PROVIDER" = ovnfs ]; then
+      spawn_lease_task_slot
+      validate_spawn_worktree "ovnfs new" "$WT"
+      if [ "${FM_HC_KEEP_TASKS:-}" = 1 ]; then
+        HC_KEEP_LEASED=1
+      fi
+      HC_CWD=$WT
+    elif [ "${FM_HC_KEEP_TASKS:-}" = 1 ]; then
       spawn_lease_task_slot
       HC_KEEP_LEASED=1
-      if [ "$SPAWN_WORKPLACE_PROVIDER" = ovnfs ]; then
-        validate_spawn_worktree "ovnfs new" "$WT"
-      else
-        validate_spawn_worktree "treehouse get --lease" "$WT (leased to $ID)"
-      fi
+      validate_spawn_worktree "treehouse get --lease" "$WT (leased to $ID)"
       HC_CWD=$WT
     fi
     HC_TERMINAL=$(fm_backend_hc_create_task "$HC_SES" "$W" "$HC_CWD" "$PROJ_ABS") || exit 1
@@ -6837,6 +6840,8 @@ elif [ "$RELAUNCH" -eq 1 ]; then
 elif [ "$KIND" != secondmate ] && [ "$BACKEND" != orca ]; then
   # A t3code slot was leased and validated in its target branch above.
   if [ "$BACKEND" = t3code ]; then
+    :
+  elif [ "$BACKEND" = hc ] && [ "$SPAWN_WORKPLACE_PROVIDER" = ovnfs ]; then
     :
   elif [ "$BACKEND" = herdr ]; then
     spawn_lease_task_slot

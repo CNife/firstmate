@@ -105,6 +105,39 @@ SH
   chmod +x "$fakebin/ovnfs"
 }
 
+make_fake_hc_spawn_stub() {
+  local fakebin=$1
+  cat > "$fakebin/hc" <<'SH'
+#!/usr/bin/env bash
+set -u
+case "${1:-}" in
+  --version) printf 'hc %s\n' "${FAKE_HC_VERSION:-0.1.15}" ;;
+  server) printf '{}\n' ;;
+  connect)
+    cat >/dev/null
+    printf '{"jsonrpc":"2.0","id":1,"result":{"generation":1}}\n'
+    ;;
+  ls) printf '{"terminals":[]}\n' ;;
+  run)
+    [ -z "${FAKE_HC_FAIL_RUN:-}" ] || { printf 'hc run failed\n' >&2; exit 1; }
+    cwd=
+    while [ "$#" -gt 0 ]; do
+      case "$1" in
+        --cwd) cwd=${2:-}; shift 2 ;;
+        *) shift ;;
+      esac
+    done
+    printf '%s\n' "$cwd" >> "${FAKE_HC_RUN_LOG:?}"
+    printf '{"address":"t1"}\n'
+    ;;
+  send) exit 1 ;;
+  get) printf '{"error":{"kind":"not_found"}}\n' >&2; exit 3 ;;
+  *) printf '{}\n' ;;
+esac
+SH
+  chmod +x "$fakebin/hc"
+}
+
 make_fake_treehouse() {
   local fakebin=$1
   cat > "$fakebin/treehouse" <<'SH'
@@ -554,6 +587,59 @@ test_secondmate_home_seed_records_instance_id() {
   pass "OVNFS secondmate home seed records and validates its instance id marker"
 }
 
+test_hc_ovnfs_spawn_creates_checkout_before_terminal() {
+  local case_dir home project fakebin id keep fail_log ok_log out rc run_cwd expected
+  case_dir="$TMP_ROOT/hc-ovnfs-order"
+  home="$case_dir/home"
+  project="$case_dir/project"
+  mkdir -p "$home/projects" "$home/state" "$home/config" "$case_dir/fake" "$case_dir/state" \
+    "$case_dir/root" "$case_dir/ovnfs-state"
+  fakebin=$(make_spawn_fakebin "$case_dir/fake")
+  make_fake_ovnfs "$fakebin"
+  make_fake_hc_spawn_stub "$fakebin"
+  printf 'codex\n' > "$home/config/crew-harness"
+  new_project "$project"
+  export FAKE_OVNFS_STATE="$case_dir/state" FAKE_OVNFS_ROOT="$case_dir/root"
+  for keep in 0 1; do
+    id="hc-ovnfs-fail-$keep"
+    fm_test_spawn_brief "$home" "$id"
+    fail_log="$case_dir/hc-run-$id.log"
+    : > "$fail_log"
+    rc=0
+    out=$(FM_HC_BIN="$fakebin/hc" HC_SESSION=fm-test FM_HC_KEEP_TASKS="$keep" \
+      FAKE_HC_RUN_LOG="$fail_log" FAKE_OVNFS_FAIL_NEW=1 OVNFS_STATE="$case_dir/ovnfs-state" \
+      fm_test_run_spawn "$home" "$project" "$fakebin" "$id" "$project" --backend hc --mode local-only --yolo off 2>&1) || rc=$?
+    [ "$rc" -ne 0 ] || fail "keep=$keep: hc spawn succeeded though ovnfs new failed"
+    [ ! -s "$fail_log" ] || fail "keep=$keep: hc terminal was created before ovnfs new failed: $out"
+  done
+  id=hc-ovnfs-ok
+  fm_test_spawn_brief "$home" "$id"
+  ok_log="$case_dir/hc-run-$id.log"
+  : > "$ok_log"
+  rc=0
+  out=$(FM_HC_BIN="$fakebin/hc" HC_SESSION=fm-test FM_HC_KEEP_TASKS=0 \
+    FAKE_HC_RUN_LOG="$ok_log" OVNFS_STATE="$case_dir/ovnfs-state" \
+    fm_test_run_spawn "$home" "$project" "$fakebin" "$id" "$project" --backend hc --mode local-only --yolo off 2>&1) || rc=$?
+  [ -s "$ok_log" ] || fail "hc spawn never created a terminal: $out"
+  run_cwd=$(head -n 1 "$ok_log")
+  expected="$(cd "$case_dir/root" && pwd -P)/$id"
+  [ "$run_cwd" = "$expected" ] || fail "hc run --cwd was '$run_cwd', expected checkout '$expected'"
+  [ "$run_cwd" != "$project" ] || fail "hc run --cwd was the primary checkout"
+  [ "$(grep -c -- "new --name $id " "$FAKE_OVNFS_STATE/calls.log")" = 1 ] \
+    || fail "hc spawn called ovnfs new more than once for $id"
+  id=hc-ovnfs-create-fail
+  fm_test_spawn_brief "$home" "$id"
+  rc=0
+  out=$(FM_HC_BIN="$fakebin/hc" HC_SESSION=fm-test FM_HC_KEEP_TASKS=0 \
+    FAKE_HC_FAIL_RUN=1 FAKE_HC_RUN_LOG="$case_dir/hc-run-$id.log" OVNFS_STATE="$case_dir/ovnfs-state" \
+    fm_test_run_spawn "$home" "$project" "$fakebin" "$id" "$project" --backend hc --mode local-only --yolo off 2>&1) || rc=$?
+  [ "$rc" -ne 0 ] || fail "hc spawn succeeded though hc run failed"
+  assert_contains "$out" "hc run failed" "hc create failure did not preserve the hc error"
+  [ ! -e "$case_dir/root/$id" ] \
+    || fail "failed hc create left its clean ovnfs checkout behind"
+  pass "hc ovnfs spawn leases and validates the checkout before creating a terminal"
+}
+
 fm_test_run \
   test_provider_resolution \
   test_ovnfs_failures_do_not_fall_back \
@@ -564,4 +650,5 @@ fm_test_run \
   test_originless_spawn_from_home_and_arbitrary_cwd \
   test_treehouse_explicit_provider \
   test_spawn_done_merge_teardown \
-  test_secondmate_home_seed_records_instance_id
+  test_secondmate_home_seed_records_instance_id \
+  test_hc_ovnfs_spawn_creates_checkout_before_terminal
