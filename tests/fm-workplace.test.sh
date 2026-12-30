@@ -41,6 +41,21 @@ case "${1:-}" in
       esac
     done
     [ -n "$name" ] && [ -n "$rev" ] && [ -n "$dir" ] || exit 2
+    if [ -n "${FAKE_OVNFS_EPERM_ATTEMPTS:-}" ]; then
+      attempts_file="$state/eperm-attempts"
+      n=$(cat "$attempts_file" 2>/dev/null || echo 0)
+      n=$((n + 1))
+      printf '%s\n' "$n" > "$attempts_file"
+      if [ "$n" -le "$FAKE_OVNFS_EPERM_ATTEMPTS" ]; then
+        if [ "${FAKE_OVNFS_EPERM_STDERR:-1}" = 1 ]; then
+          printf 'fusermount3: mount failed: Operation not permitted\n' >&2
+        else
+          printf 'ovnfs daemon transient error\n' >&2
+        fi
+        [ -z "${FAKE_OVNFS_SERVE_LOG:-}" ] || printf '%s\n' 'fusermount3: mount failed: Operation not permitted' >> "$FAKE_OVNFS_SERVE_LOG"
+        exit 1
+      fi
+    fi
     [ -z "${FAKE_OVNFS_FAIL_NEW:-}" ] || { echo "ovnfs daemon unavailable" >&2; exit 1; }
     [ ! -e "$root/$name" ] || { echo "checkout exists" >&2; exit 1; }
     git clone -q --no-hardlinks "$dir" "$root/$name"
@@ -640,6 +655,112 @@ test_hc_ovnfs_spawn_creates_checkout_before_terminal() {
   pass "hc ovnfs spawn leases and validates the checkout before creating a terminal"
 }
 
+test_ovnfs_new_retries_transient_fusermount_eperm() {
+  local case_dir home fakebin project state log out wt
+  case_dir="$TMP_ROOT/ovnfs-retry-transient"
+  home="$case_dir/home"
+  project="$case_dir/project"
+  mkdir -p "$home/config" "$case_dir/fake" "$case_dir/state" "$case_dir/root" "$case_dir/ovnfs-state"
+  fakebin="$case_dir/fake"
+  make_fake_ovnfs "$fakebin"
+  new_project "$project"
+  export FAKE_OVNFS_STATE="$case_dir/state" FAKE_OVNFS_ROOT="$case_dir/root"
+  state="$case_dir/ovnfs-state"
+  log="$state/serve.log"
+  : > "$log"
+  out=$(OVNFS_STATE="$state" FAKE_OVNFS_EPERM_ATTEMPTS=2 FAKE_OVNFS_SERVE_LOG="$log" \
+    FM_WORKPLACE_OVNFS_RETRY_BACKOFF=0 \
+    FM_HOME="$home" FM_CONFIG_OVERRIDE="$home/config" PATH="$fakebin:$PATH" \
+    /usr/bin/bash -c '. "$1"; fm_workplace_acquire "$2" t-retry' _ "$LIB" "$project" 2>"$case_dir/retry.stderr") \
+    || fail "transient EPERM in stderr did not succeed after bounded retries: $out"
+  wt=$out
+  [ -d "$wt" ] || fail "transient retry returned unusable checkout '$wt'"
+  assert_contains "$(cat "$case_dir/retry.stderr")" "fusermount3: mount failed: Operation not permitted" \
+    "transient retry did not preserve the raw ovnfs stderr"
+  [ "$(grep -c '^new ' "$FAKE_OVNFS_STATE/calls.log")" = 3 ] \
+    || fail "transient EPERM did not retry up to the success on attempt 3"
+  rm -f "$FAKE_OVNFS_STATE/eperm-attempts" "$FAKE_OVNFS_STATE/calls.log"
+  : > "$log"
+  out=$(OVNFS_STATE="$state" FAKE_OVNFS_EPERM_ATTEMPTS=1 FAKE_OVNFS_EPERM_STDERR=0 \
+    FAKE_OVNFS_SERVE_LOG="$log" FM_WORKPLACE_OVNFS_RETRY_BACKOFF=0 \
+    FM_HOME="$home" FM_CONFIG_OVERRIDE="$home/config" PATH="$fakebin:$PATH" \
+    /usr/bin/bash -c '. "$1"; fm_workplace_acquire "$2" t-retry-log' _ "$LIB" "$project" 2>"$case_dir/retry-log.stderr") \
+    || fail "transient EPERM appended to serve.log did not succeed after retry: $out"
+  wt=$out
+  [ -d "$wt" ] || fail "serve.log retry returned unusable checkout '$wt'"
+  assert_contains "$(cat "$case_dir/retry-log.stderr")" "ovnfs daemon transient error" \
+    "serve.log-only retry did not preserve the raw ovnfs stderr"
+  [ "$(grep -c '^new ' "$FAKE_OVNFS_STATE/calls.log")" = 2 ] \
+    || fail "serve.log-only EPERM did not retry once before succeeding"
+  pass "ovnfs new retries transient fusermount3 EPERM from stderr or serve.log"
+}
+
+test_ovnfs_new_persistent_fusermount_eperm_diagnoses_failure() {
+  local case_dir home fakebin project state log out rc
+  case_dir="$TMP_ROOT/ovnfs-retry-persistent"
+  home="$case_dir/home"
+  project="$case_dir/project"
+  mkdir -p "$home/config" "$case_dir/fake" "$case_dir/state" "$case_dir/root" "$case_dir/ovnfs-state"
+  fakebin="$case_dir/fake"
+  make_fake_ovnfs "$fakebin"
+  new_project "$project"
+  export FAKE_OVNFS_STATE="$case_dir/state" FAKE_OVNFS_ROOT="$case_dir/root"
+  state="$case_dir/ovnfs-state"
+  log="$state/serve.log"
+  : > "$log"
+  rc=0
+  out=$(OVNFS_STATE="$state" FAKE_OVNFS_EPERM_ATTEMPTS=999 FAKE_OVNFS_EPERM_STDERR=0 \
+    FAKE_OVNFS_SERVE_LOG="$log" FM_WORKPLACE_OVNFS_RETRY_BACKOFF=0 \
+    FM_HOME="$home" FM_CONFIG_OVERRIDE="$home/config" PATH="$fakebin:$PATH" \
+    /usr/bin/bash -c '. "$1"; fm_workplace_acquire "$2" t-eperm-persist' _ "$LIB" "$project" 2>&1) || rc=$?
+  expect_code 1 "$rc" "persistent fusermount3 EPERM must still fail"
+  [ "$(grep -c '^new ' "$FAKE_OVNFS_STATE/calls.log")" = 3 ] \
+    || fail "persistent EPERM was not bounded to two retries"
+  assert_contains "$out" "ovnfs daemon transient error" "raw ovnfs stderr was not preserved"
+  assert_contains "$out" "serve.log" "persistent EPERM failure did not reference serve.log"
+  assert_contains "$out" "fusermount3: mount failed: Operation not permitted" "persistent EPERM failure did not print the serve.log line"
+  assert_contains "$out" "grep -E 'NoNewPrivs|Seccomp' /proc/self/status" "diagnostic omitted the status check"
+  assert_contains "$out" "ls -l /dev/fuse /usr/bin/fusermount3" "diagnostic omitted the device check"
+  assert_contains "$out" "findmnt -T" "diagnostic omitted the mount check"
+  pass "persistent ovnfs new fusermount3 EPERM fails after bounded retries with serve.log diagnostics"
+}
+
+test_ovnfs_new_non_fuse_error_does_not_retry() {
+  local case_dir home fakebin project state log out rc
+  case_dir="$TMP_ROOT/ovnfs-no-retry"
+  home="$case_dir/home"
+  project="$case_dir/project"
+  mkdir -p "$home/config" "$case_dir/fake" "$case_dir/state" "$case_dir/root" "$case_dir/ovnfs-state"
+  fakebin="$case_dir/fake"
+  make_fake_ovnfs "$fakebin"
+  new_project "$project"
+  export FAKE_OVNFS_STATE="$case_dir/state" FAKE_OVNFS_ROOT="$case_dir/root"
+  state="$case_dir/ovnfs-state"
+  log="$state/serve.log"
+  printf '%s\n' 'fusermount3: mount failed: Operation not permitted' > "$log"
+  rc=0
+  out=$(OVNFS_STATE="$state" FAKE_OVNFS_FAIL_NEW=1 FM_WORKPLACE_OVNFS_RETRY_BACKOFF=0 \
+    FM_HOME="$home" FM_CONFIG_OVERRIDE="$home/config" PATH="$fakebin:$PATH" \
+    /usr/bin/bash -c '. "$1"; fm_workplace_acquire "$2" t-daemon-fail' _ "$LIB" "$project" 2>&1) || rc=$?
+  expect_code 1 "$rc" "daemon failure must fail"
+  [ "$(grep -c '^new ' "$FAKE_OVNFS_STATE/calls.log")" = 1 ] \
+    || fail "ordinary daemon error was retried because of an older serve.log EPERM line"
+  assert_contains "$out" "ovnfs daemon unavailable" "daemon failure did not preserve stderr"
+  assert_contains "$out" "ovnfs new failed" "daemon failure did not explain itself"
+  assert_not_contains "$out" "findmnt -T" "non-EPERM failure printed fuse diagnostics"
+  rm -f "$FAKE_OVNFS_STATE/calls.log"
+  mkdir -p "$FAKE_OVNFS_ROOT/t-exists"
+  rc=0
+  out=$(OVNFS_STATE="$state" FM_WORKPLACE_OVNFS_RETRY_BACKOFF=0 \
+    FM_HOME="$home" FM_CONFIG_OVERRIDE="$home/config" PATH="$fakebin:$PATH" \
+    /usr/bin/bash -c '. "$1"; fm_workplace_acquire "$2" t-exists' _ "$LIB" "$project" 2>&1) || rc=$?
+  expect_code 1 "$rc" "checkout exists failure must fail"
+  [ "$(grep -c '^new ' "$FAKE_OVNFS_STATE/calls.log")" = 1 ] \
+    || fail "checkout exists error was retried"
+  assert_contains "$out" "checkout exists" "checkout exists error did not preserve stderr"
+  pass "ovnfs new does not retry non-fusermount errors"
+}
+
 fm_test_run \
   test_provider_resolution \
   test_ovnfs_failures_do_not_fall_back \
@@ -651,4 +772,7 @@ fm_test_run \
   test_treehouse_explicit_provider \
   test_spawn_done_merge_teardown \
   test_secondmate_home_seed_records_instance_id \
-  test_hc_ovnfs_spawn_creates_checkout_before_terminal
+  test_hc_ovnfs_spawn_creates_checkout_before_terminal \
+  test_ovnfs_new_retries_transient_fusermount_eperm \
+  test_ovnfs_new_persistent_fusermount_eperm_diagnoses_failure \
+  test_ovnfs_new_non_fuse_error_does_not_retry

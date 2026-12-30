@@ -273,6 +273,7 @@ fm_workplace_base_ref() { # <project> [<base-branch>]
 
 fm_workplace_new_ovnfs() { # <project> <name> <commit>
   local project=$1 name=$2 commit=$3 path
+  local serve_log state_dir backoff attempt=0 max_retries=2 err_file rc log_size cur_size new_log match_fuse=0 mount_target
   command -v ovnfs >/dev/null 2>&1 || {
     echo "error: ovnfs is selected as the workplace provider, but the ovnfs command was not found; install ovnfs or explicitly set config/workplace to treehouse (no automatic fallback)" >&2
     return 1
@@ -285,10 +286,59 @@ fm_workplace_new_ovnfs() { # <project> <name> <commit>
     echo "error: ovnfs checkout $name requires a base commit" >&2
     return 1
   }
-  path=$(ovnfs new --name "$name" --rev "$commit" "$project") || {
-    echo "error: ovnfs new failed for checkout '$name' from $project; ensure the ovnfs daemon is running and retry (no automatic treehouse fallback)" >&2
+  state_dir=${OVNFS_STATE:-${HOME:-}/.local/state/ovnfs}
+  serve_log="${state_dir%/}/serve.log"
+  backoff=${FM_WORKPLACE_OVNFS_RETRY_BACKOFF:-1}
+  case "$backoff" in '' | *[!0-9.]*) backoff=1 ;; esac
+  err_file=$(mktemp "${TMPDIR:-/tmp}/fm-ovnfs-new.XXXXXX") || {
+    echo "error: could not create a temporary file to capture ovnfs new output" >&2
     return 1
   }
+  while :; do
+    log_size=0
+    if [ -r "$serve_log" ]; then
+      log_size=$(wc -c < "$serve_log" 2>/dev/null | tr -d '[:space:]') || log_size=0
+      case "$log_size" in '' | *[!0-9]*) log_size=0 ;; esac
+    fi
+    : > "$err_file"
+    rc=0
+    path=$(ovnfs new --name "$name" --rev "$commit" "$project" 2>"$err_file") || rc=$?
+    [ ! -s "$err_file" ] || cat "$err_file" >&2
+    [ "$rc" -ne 0 ] || break
+    new_log=
+    if [ -r "$serve_log" ]; then
+      cur_size=$(wc -c < "$serve_log" 2>/dev/null | tr -d '[:space:]') || cur_size=0
+      case "$cur_size" in '' | *[!0-9]*) cur_size=0 ;; esac
+      if [ "$cur_size" -gt "$log_size" ]; then
+        new_log=$(tail -c +$((log_size + 1)) "$serve_log" 2>/dev/null || true)
+      fi
+    fi
+    match_fuse=0
+    if grep -Fq 'fusermount3: mount failed: Operation not permitted' "$err_file" 2>/dev/null ||
+      printf '%s' "$new_log" | grep -Fq 'fusermount3: mount failed: Operation not permitted'; then
+      match_fuse=1
+    fi
+    if [ "$match_fuse" = 1 ] && [ -e /dev/fuse ] && command -v fusermount3 >/dev/null 2>&1 &&
+      [ "$attempt" -lt "$max_retries" ]; then
+      attempt=$((attempt + 1))
+      [ "$backoff" = 0 ] || sleep "$backoff"
+      continue
+    fi
+    break
+  done
+  rm -f "$err_file"
+  if [ "$rc" -ne 0 ]; then
+    echo "error: ovnfs new failed for checkout '$name' from $project; ensure the ovnfs daemon is running and retry (no automatic treehouse fallback)" >&2
+    if [ "$match_fuse" = 1 ]; then
+      echo "diagnostic: fusermount3 EPERM persisted; recent matching lines from $serve_log:" >&2
+      if [ -r "$serve_log" ]; then
+        tail -n 20 "$serve_log" 2>/dev/null | grep -E 'fusermount3|Operation not permitted' | tail -n 5 >&2 || true
+      fi
+      mount_target=${OVNFS_MOUNT:-${HOME:-}/checkouts}
+      echo "diagnostic: inspect immediately: grep -E 'NoNewPrivs|Seccomp' /proc/self/status; ls -l /dev/fuse /usr/bin/fusermount3; findmnt -T $mount_target" >&2
+    fi
+    return 1
+  fi
   [ -n "$path" ] && [ -d "$path" ] || {
     echo "error: ovnfs new reported no usable checkout path for '$name' from $project" >&2
     return 1
