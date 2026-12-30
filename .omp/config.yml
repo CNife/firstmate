@@ -1,9 +1,12 @@
 modelRoles:
-  default: magpie/group/deepseek-v4.1-flash-router:auto
-  advisor: openai-codex/gpt-6.3-astra:low
+  default: magpie/agy-tui/gemini-helium:auto
+  advisor: stencil/deepseek/deepseek-v4.1-flash:auto
 advisor:
   enabled: false
 retry:
   fallbackChains:
+    default: 
+      - stencil/google/gemini-4-helium:auto
     advisor:
-      - magpie/group/glm-5-3-router:high
+      - magpie/group/deepseek-v4.1-flash-router:auto
+      - magpie/group/glm-5-3-router:auto
