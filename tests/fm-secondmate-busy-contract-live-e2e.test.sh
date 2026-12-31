@@ -20,6 +20,7 @@ set -u
 
 # shellcheck source=tests/fixtures.sh
 . "$(dirname "${BASH_SOURCE[0]}")/fixtures.sh"
+export FM_WORKPLACE_PROVIDER=treehouse
 
 fm_live_gate default-on FM_SECONDMATE_BUSY_LIVE tmux
 

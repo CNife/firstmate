@@ -107,9 +107,15 @@ MERGE_META_LOCK=
 MERGE_PROJECT_LOCK=
 REVISION_POSTURE_LOCK=
 REVISION_TMP=
+MERGE_IMPORT_TRACKING_REF=
+MERGE_IMPORT_PROJ=
 merge_control_cleanup() {
   [ -z "$REVISION_TMP" ] || rm -f -- "$REVISION_TMP"
   [ -z "$REVISION_POSTURE_LOCK" ] || fm_lock_release "$REVISION_POSTURE_LOCK" || true
+  if [ -n "$MERGE_IMPORT_TRACKING_REF" ] && [ -n "$MERGE_IMPORT_PROJ" ]; then
+    git -C "$MERGE_IMPORT_PROJ" update-ref -d "$MERGE_IMPORT_TRACKING_REF" >/dev/null 2>&1 || true
+    MERGE_IMPORT_TRACKING_REF=
+  fi
   [ -z "$MERGE_PROJECT_LOCK" ] || fm_lock_release "$MERGE_PROJECT_LOCK" || true
   [ -z "$MERGE_META_LOCK" ] || fm_lock_release "$MERGE_META_LOCK" || true
   [ -z "$MERGE_CONTROL_LOCK" ] || fm_lock_release "$MERGE_CONTROL_LOCK" || true
@@ -183,6 +189,22 @@ project_git_dir=$(git -C "$PROJ" rev-parse --absolute-git-dir) || {
 }
 MERGE_PROJECT_LOCK="$project_git_dir/fm-local-landing.lock"
 local_landing_lock "$MERGE_PROJECT_LOCK"
+WORKPLACE_PROVIDER=$(fm_workplace_provider_for_meta "$META") || {
+  echo "error: task $ID has an invalid workplace record; refusing" >&2
+  exit 1
+}
+if [ "$WORKPLACE_PROVIDER" = ovnfs ]; then
+  MERGE_IMPORT_PROJ=$PROJ
+  MERGE_IMPORT_TRACKING_REF=$(fm_workplace_tracking_ref "$ID")
+  fm_workplace_fetch_branch "$META" "$PROJ" "$BRANCH" "$MERGE_HEAD" || {
+    echo "error: could not import branch $BRANCH from the task worktree; refusing" >&2
+    exit 1
+  }
+  fm_workplace_import_local_branch "$PROJ" "$BRANCH" "$MERGE_HEAD" || {
+    echo "error: could not import local branch $BRANCH at the recorded head; refusing" >&2
+    exit 1
+  }
+fi
 if [ -z "$REVISION" ]; then
   local_head_matches "$MERGE_HEAD" || { echo "error: branch $BRANCH differs from the recorded local done head; refusing" >&2; exit 1; }
 fi

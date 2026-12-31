@@ -8,6 +8,7 @@
 set -u
 # shellcheck source=tests/fixtures.sh
 . "$(dirname "${BASH_SOURCE[0]}")/fixtures.sh"
+export FM_WORKPLACE_PROVIDER=treehouse
 fm_live_gate default-on FM_PI_WORKER_STREAM_LIVE node pi jq
 
 PI_EXECUTABLE=$(command -v pi)

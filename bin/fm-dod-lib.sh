@@ -164,6 +164,8 @@
 . "$(d=${BASH_SOURCE[0]%/*}; [ "$d" != "${BASH_SOURCE[0]}" ] || d=.; cd "${d:-/}" && pwd)/fm-brief-heading-lib.sh"
 # shellcheck source=bin/fm-external-review-lib.sh
 . "$(d=${BASH_SOURCE[0]%/*}; [ "$d" != "${BASH_SOURCE[0]}" ] || d=.; cd "${d:-/}" && pwd)/fm-external-review-lib.sh"
+# shellcheck source=bin/fm-workplace-lib.sh
+. "$(d=${BASH_SOURCE[0]%/*}; [ "$d" != "${BASH_SOURCE[0]}" ] || d=.; cd "${d:-/}" && pwd)/fm-workplace-lib.sh"
 
 fm_brief_worker_role() {  # <state-dir> <task-id> <code-root>
   local state=$1 task_id=$2 root=$3
@@ -316,7 +318,7 @@ fm_base_branch_valid() {  # <base> <mode> <forge> <caller>
 fm_brief_base_branches() {  # <brief>
   awk '
     setup && sub(/^Base branch: /, "") { print; n++ }
-    { setup = /^You are in a disposable git worktree of .*, at a detached HEAD on a clean copy of its base branch\.$/ }
+    { setup = /^You are in a disposable (git worktree|OVNFS checkout) of .*, (at a detached HEAD )?on a clean copy of its base branch\.$/ }
     END { exit !n }
   ' "$1"
 }
@@ -784,18 +786,24 @@ EOF
 }
 
 # 0 when <sha> is contained in a ref under <namespace> in <repo>, ignoring
-# refs that match the optional <excluded-ref-glob>.
+# refs that match any optional <excluded-ref-glob>.
 # --contains tests that exact commit, so a branch that moved to a different
 # tip does not count.
-fm_dod_ref_contains() {  # <repo> <ref-namespace> <sha> [<excluded-ref-glob>]
-  local repo=$1 ns=$2 sha=$3 exclude=${4:-} refs ref
+fm_dod_ref_contains() {  # <repo> <ref-namespace> <sha> [<excluded-ref-glob>...]
+  local repo=$1 ns=$2 sha=$3 refs ref pattern skip
+  shift 3
   [ -n "$repo" ] && [ -d "$repo" ] || return 1
   [ -n "$sha" ] || return 1
   refs=$(git -C "$repo" for-each-ref --format='%(refname)' --contains="$sha" "$ns" 2>/dev/null) || return 1
   while IFS= read -r ref; do
     [ -n "$ref" ] || continue
-    # shellcheck disable=SC2254 # the exclusion is a glob by contract
-    [ -n "$exclude" ] && case "$ref" in $exclude) continue ;; esac
+    skip=0
+    for pattern in "$@"; do
+      [ -n "$pattern" ] || continue
+      # shellcheck disable=SC2254 # the exclusion is a glob by contract
+      case "$ref" in $pattern) skip=1; break ;; esac
+    done
+    [ "$skip" = 1 ] && continue
     return 0
   done <<EOF
 $refs
@@ -1223,8 +1231,8 @@ fm_dod_default_branch() {  # <repo>
 
 # 0 when <sha> is on a ref that survives the disposable worktree, read from the
 # refs as they are now.
-fm_dod_named_head_on_surviving_ref() {  # <worktree> <project> <mode> <sha>
-  local wt=$1 project=$2 mode=$3 sha=$4 gate_mirror='refs/remotes/no-mistakes/*' default repo
+fm_dod_named_head_on_surviving_ref() {  # <worktree> <project> <mode> <sha> [<task-id>]
+  local wt=$1 project=$2 mode=$3 sha=$4 task_id=${5:-} gate_mirror='refs/remotes/no-mistakes/*' default repo ovnfs_ref
   if [ "$mode" = push-to-main ]; then
     for repo in "$wt" "$project"; do
       [ -n "$repo" ] && [ -d "$repo" ] || continue
@@ -1233,8 +1241,14 @@ fm_dod_named_head_on_surviving_ref() {  # <worktree> <project> <mode> <sha>
     done
     return 1
   fi
-  fm_dod_ref_contains "$wt" refs/remotes "$sha" "$gate_mirror" && return 0
-  fm_dod_ref_contains "$project" refs/remotes "$sha" "$gate_mirror" && return 0
+  fm_dod_ref_contains "$wt" refs/remotes "$sha" "$gate_mirror" 'refs/remotes/ovnfs/*' && return 0
+  fm_dod_ref_contains "$project" refs/remotes "$sha" "$gate_mirror" 'refs/remotes/ovnfs/*' && return 0
+  if [ "$mode" = local-only ] && [ -n "$task_id" ]; then
+    ovnfs_ref=$(fm_workplace_tracking_ref "$task_id")
+    if [ "$(git -C "$project" rev-parse --verify --quiet "$ovnfs_ref^{commit}" 2>/dev/null)" = "$sha" ]; then
+      return 0
+    fi
+  fi
   [ "$mode" = local-only ] && fm_dod_ref_contains "$project" refs/heads "$sha"
 }
 
@@ -1254,7 +1268,7 @@ fm_dod_named_head_on_surviving_ref() {  # <worktree> <project> <mode> <sha>
 # reads the refs as they are and makes no network call. FM_DOD_REFRESH_FAILED
 # names any remote that could not be refreshed, including one left unfetched
 # because the deadline had passed.
-fm_dod_named_head_reachable_outside_worktree() {  # <worktree> <project> <mode> <sha>
+fm_dod_named_head_reachable_outside_worktree() {  # <worktree> <project> <mode> <sha> [<task-id>]
   local wt=$1 project=$2 deadline=${FM_DOD_REFRESH_DEADLINE:-} wt_common project_common separate=''
   FM_DOD_REFRESH_FAILED=
   fm_dod_named_head_on_surviving_ref "$@" && return 0
@@ -1316,6 +1330,33 @@ fm_dod_accept_ship_done() {  # <kind> <mode> <worktree> <project> <line> [<state
     printf '%s\n' "named head could not be resolved"
     return 1
   }
+  if [ "$mode" = local-only ] && [ -n "$meta" ] \
+    && [ "$(fm_workplace_provider_for_meta "$meta")" = ovnfs ]; then
+    local ovn_branch ovn_wt ovn_id ovn_ref ovn_head
+    ovn_branch=$(fm_dod_meta_value "$meta" branch)
+    ovn_wt=$(fm_dod_meta_value "$meta" worktree)
+    ovn_id=${id:-}
+    if [ -z "$ovn_branch" ] || [ -z "$ovn_wt" ] || [ -z "$ovn_id" ]; then
+      printf '%s\n' "named head could not be verified: ovnfs task record missing branch, worktree, or id"
+      return 1
+    fi
+    if ! fm_workplace_fetch_branch "$meta" "$project" "$ovn_branch" "$sha"; then
+      printf '%s\n' "named head could not be fetched from the ovnfs checkout branch $ovn_branch"
+      return 1
+    fi
+    ovn_ref=$(fm_workplace_tracking_ref "$ovn_id")
+    ovn_head=$(git -C "$wt" rev-parse --verify HEAD 2>/dev/null) || {
+      fm_workplace_cleanup_tracking_ref "$project" "$ovn_id"
+      printf '%s\n' "named head could not be resolved from the ovnfs checkout"
+      return 1
+    }
+    if [ "$ovn_head" != "$sha" ] \
+      || [ "$(git -C "$project" rev-parse --verify --quiet "$ovn_ref^{commit}" 2>/dev/null)" != "$ovn_head" ]; then
+      fm_workplace_cleanup_tracking_ref "$project" "$ovn_id"
+      printf '%s\n' "named head $sha does not match the ovnfs checkout HEAD ($ovn_head) and fetched branch $ovn_branch; refusing"
+      return 1
+    fi
+  fi
   gerrit=0
   [ -n "$url" ] && fm_pr_url_parse "$url" && [ "$FM_PR_PROVIDER" = gerrit ] && gerrit=1
   if [ "$gerrit" = 0 ] && fm_dod_note_reports_published_change "$(status_line_note "$line")"; then
@@ -1333,7 +1374,7 @@ fm_dod_accept_ship_done() {  # <kind> <mode> <worktree> <project> <line> [<state
     printf '%s\n' "named head $sha is not the published content of $url: the change's current patch set does not carry this copy's HEAD tree, or it could not be read"
     return 1
   fi
-  if fm_dod_named_head_reachable_outside_worktree "$wt" "$project" "$mode" "$sha"; then
+  if fm_dod_named_head_reachable_outside_worktree "$wt" "$project" "$mode" "$sha" "${id:-}"; then
     if [ "$mode" = local-only ] && [ -n "$meta" ]; then
       if [ -z "$state" ] || [ -z "$id" ] \
         || ! fm_dod_pin_local_done_head "$state" "$id" "$meta" "$sha" "$captured" "${9:-}" "${10:-}"; then
