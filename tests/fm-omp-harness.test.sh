@@ -938,6 +938,105 @@ EOF
   [ -z "$out" ] || fail "omp watch extension in-place shutdown replay test printed output: $out"
   pass ".omp watch extension: a wake pending at an in-place session_shutdown replays once on the next turn and its handoff clears on consumption"
 }
+# A replay can accumulate the same wake many times: an undrained notification
+# stays pending across every arm and is persisted with each replacement. Each
+# identical message is delivered once, and one replay is capped at eight
+# distinct wakes.
+test_watch_extension_coalesces_replayed_pending_by_content() {
+  local repo home cap_home out status
+  repo="$TMP_ROOT/watch-coalesce/repo"
+  home="$TMP_ROOT/watch-coalesce/home"
+  cap_home="$TMP_ROOT/watch-coalesce/cap-home"
+  install_omp_extension_fixture "$repo"
+  mkdir -p "$home/state" "$cap_home/state"
+  cat > "$repo/bin/fm-watch-arm.sh" <<'SH'
+#!/usr/bin/env bash
+printf 'watcher: started pid=%s (beacon fresh) recovery-generation=gen-1\n' "$$"
+sleep 30
+SH
+  chmod +x "$repo/bin/fm-watch-arm.sh"
+  out=$(FM_HOME="$home" FM_ROOT_OVERRIDE="$repo" FM_OMP_ARM_READY_TIMEOUT_MS=3000 \
+    FM_WATCH_REARM_RETRY_LIMIT=1 FM_WATCH_REARM_RETRY_BASE_MS=5 FM_WATCH_REARM_RETRY_MAX_MS=10 \
+    EXT="$repo/.omp/extensions/fm-primary-omp-watch.ts" node --input-type=module 2>&1 <<'EOF'
+import { pathToFileURL } from "node:url";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+writeFileSync(`${process.env.FM_HOME}/state/.lock`, `${process.pid}\n`);
+const handoff = `${process.env.FM_HOME}/state/extensions/omp-primary-watch/session-replacement-actionable.json`;
+mkdirSync(`${process.env.FM_HOME}/state/extensions/omp-primary-watch`, { recursive: true });
+const record = (counter, message) => ({ version: 1, token: `1000-${counter}-1`, message, predecessorArmPid: "4242" });
+const same = "signal: replay-storm duplicate";
+const different = "check: replay-storm distinct";
+const pending = [record(1, same), record(2, same), record(3, same), record(4, different)];
+writeFileSync(handoff, `${JSON.stringify({ version: 2, pending })}\n`);
+const handlers = new Map(); let tool = null; const sent = [];
+const pi = {
+  on(e, h) { handlers.set(e, h); },
+  registerCommand() {},
+  registerTool(t) { tool = t; },
+  sendUserMessage(m, o) { sent.push({ m, o }); return undefined; },
+};
+const mod = await import(pathToFileURL(process.env.EXT).href);
+mod.default(pi);
+await tool.execute();
+for (let i = 0; i < 80 && sent.length < 2; i += 1) await new Promise((r) => setTimeout(r, 100));
+await new Promise((r) => setTimeout(r, 300));
+if (sent.length !== 2) throw new Error(`three identical records plus one distinct must deliver two wakes, saw ${sent.length}: ${JSON.stringify(sent.map((item) => item.m))}`);
+if (!sent[0].m.includes(same) || !sent[1].m.includes(different)) throw new Error(`unexpected wake order: ${JSON.stringify(sent.map((item) => item.m))}`);
+if (sent.some((item) => item.m.includes("watcher: FAILED"))) throw new Error(`a replay cleanup failure leaked: ${JSON.stringify(sent.map((item) => item.m))}`);
+const stored = JSON.parse(readFileSync(handoff, "utf8"));
+if (stored.pending.length !== 2 || stored.pending[0].token !== "1000-1-1" || !stored.pending[1].message.includes(different)) {
+  throw new Error(`the handoff must keep one earliest record per distinct message, got ${JSON.stringify(stored)}`);
+}
+for (const item of sent) await handlers.get("before_agent_start")({ type: "before_agent_start", prompt: item.m }, {});
+await handlers.get("session_shutdown")({}, {});
+if (existsSync(handoff)) throw new Error("consuming the coalesced wakes must empty the replacement handoff");
+process.exit(0);
+EOF
+)
+  status=$?
+  expect_code 0 "$status" "omp watch extension replay dedupe: $out"
+  [ -z "$out" ] || fail "omp watch extension replay dedupe printed output: $out"
+
+  out=$(FM_HOME="$cap_home" FM_ROOT_OVERRIDE="$repo" FM_OMP_ARM_READY_TIMEOUT_MS=3000 \
+    FM_WATCH_REARM_RETRY_LIMIT=1 FM_WATCH_REARM_RETRY_BASE_MS=5 FM_WATCH_REARM_RETRY_MAX_MS=10 \
+    EXT="$repo/.omp/extensions/fm-primary-omp-watch.ts" node --input-type=module 2>&1 <<'EOF'
+import { pathToFileURL } from "node:url";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+writeFileSync(`${process.env.FM_HOME}/state/.lock`, `${process.pid}\n`);
+const handoff = `${process.env.FM_HOME}/state/extensions/omp-primary-watch/session-replacement-actionable.json`;
+mkdirSync(`${process.env.FM_HOME}/state/extensions/omp-primary-watch`, { recursive: true });
+const messages = Array.from({ length: 10 }, (_, index) => `check: replay-cap ${index + 1}`);
+const pending = messages.map((message, index) => ({ version: 1, token: `1000-${index + 11}-1`, message, predecessorArmPid: "4242" }));
+writeFileSync(handoff, `${JSON.stringify({ version: 2, pending })}\n`);
+const handlers = new Map(); let tool = null; const sent = [];
+const pi = {
+  on(e, h) { handlers.set(e, h); },
+  registerCommand() {},
+  registerTool(t) { tool = t; },
+  sendUserMessage(m, o) { sent.push({ m, o }); return undefined; },
+};
+const mod = await import(pathToFileURL(process.env.EXT).href);
+mod.default(pi);
+await tool.execute();
+for (let i = 0; i < 80 && sent.length < 8; i += 1) await new Promise((r) => setTimeout(r, 100));
+await new Promise((r) => setTimeout(r, 300));
+const labels = sent.map((item) => (item.m.match(/WATCHER WAKE: ([^\n]+)/) || [])[1]);
+if (sent.length !== 8) throw new Error(`one replay must deliver at most eight distinct wakes, saw ${sent.length}: ${JSON.stringify(labels)}`);
+if (labels.join("|") !== messages.slice(2).join("|")) throw new Error(`the cap must keep the most recent eight wakes, got ${labels.join("|")}`);
+const stored = JSON.parse(readFileSync(handoff, "utf8"));
+if (stored.pending.length !== 8 || stored.pending[0].message !== messages[2]) throw new Error(`the capped handoff must keep the recent eight, got ${JSON.stringify(stored.pending.map((item) => item.message))}`);
+for (const item of sent) await handlers.get("before_agent_start")({ type: "before_agent_start", prompt: item.m }, {});
+await handlers.get("session_shutdown")({}, {});
+if (existsSync(handoff)) throw new Error("consuming the capped wakes must empty the replacement handoff");
+process.exit(0);
+EOF
+)
+  status=$?
+  expect_code 0 "$status" "omp watch extension replay cap: $out"
+  [ -z "$out" ] || fail "omp watch extension replay cap printed output: $out"
+  pass ".omp watch extension: a replay delivers identical pending records once and caps itself at eight distinct wakes"
+}
+
 # A handling confirmation that exits 3 means the recovery marker already moved
 # past this restoration's generation: a newer pipeline owns the episode, so the
 # wake is delivered plain. Any other refusal is still a typed failure.
@@ -1438,6 +1537,9 @@ EOF
 # omp merges queued follow-ups into one prompt or one text part joined by a
 # blank line. Replayed wakes it consumed that way must each leave the handoff;
 # text that does not carry a wake's full content must leave it untouched.
+# A replay coalesces identical messages first (see the content-dedupe test
+# above), so a scenario whose seed repeats one message replays it once and one
+# consumption retires the single record the handoff kept for it.
 test_watch_extension_consumes_wakes_merged_into_one_message() {
   local scenario repo home out status
   for scenario in merged-prompt merged-part single partial identical-once identical-both duplicate-events no-match; do
@@ -1467,7 +1569,7 @@ const scenarios = {
   "merged-part": { seed: ["a", "b", "c"], events: [["message_start", all]], left: [] },
   single: { seed: ["a", "b", "c"], events: [["before_agent_start", (r) => r[1].m]], left: ["a", "c"] },
   partial: { seed: ["a", "b", "c"], events: [["message_start", (r) => `${r[2].m}\n\n${r[0].m}`]], left: ["b"] },
-  "identical-once": { seed: ["a", "a"], events: [["before_agent_start", (r) => r[0].m]], left: ["a"] },
+  "identical-once": { seed: ["a", "a"], events: [["before_agent_start", (r) => r[0].m]], left: [] },
   "identical-both": { seed: ["a", "a"], events: [["before_agent_start", all]], left: [] },
   "duplicate-events": { seed: ["a", "b"], events: [["before_agent_start", all], ["message_start", all]], left: [] },
   "no-match": {
@@ -1483,6 +1585,7 @@ const scenarios = {
 };
 const scenario = scenarios[process.env.SCENARIO];
 const seeded = scenario.seed.map((id, i) => ({ version: 1, token: `1-1-${i + 1}`, message: `signal: omp-merge-${id}`, predecessorArmPid: "" }));
+const sends = new Set(scenario.seed).size;
 mkdirSync(dir, { recursive: true });
 writeFileSync(handoff, `${JSON.stringify({ version: 2, pending: seeded })}\n`);
 const handlers = new Map(); const sent = [];
@@ -1495,8 +1598,8 @@ const pi = {
 const mod = await import(pathToFileURL(process.env.EXT).href);
 mod.default(pi);
 await handlers.get("session_start")({ type: "session_start" }, {});
-for (let i = 0; i < 60 && sent.length < seeded.length; i += 1) await new Promise((r) => setTimeout(r, 100));
-if (sent.length !== seeded.length) throw new Error(`expected ${seeded.length} replays, saw ${sent.length}: ${JSON.stringify(sent)}`);
+for (let i = 0; i < 60 && sent.length < sends; i += 1) await new Promise((r) => setTimeout(r, 100));
+if (sent.length !== sends) throw new Error(`expected ${sends} replays, saw ${sent.length}: ${JSON.stringify(sent)}`);
 for (const [event, build] of scenario.events) {
   const text = build(sent);
   const payload = event === "before_agent_start"
@@ -1505,7 +1608,7 @@ for (const [event, build] of scenario.events) {
   await handlers.get(event)(payload, {});
 }
 await handlers.get("session_shutdown")({}, {});
-if (sent.length !== seeded.length) throw new Error(`consumption must not send more follow-ups: ${JSON.stringify(sent.slice(seeded.length))}`);
+if (sent.length !== sends) throw new Error(`consumption must not send more follow-ups: ${JSON.stringify(sent.slice(sends))}`);
 const left = existsSync(handoff) ? JSON.parse(readFileSync(handoff, "utf8")).pending.map((p) => p.message.replace("signal: omp-merge-", "")) : [];
 if (left.join(",") !== scenario.left.join(",")) throw new Error(`${process.env.SCENARIO}: handoff kept [${left}], expected [${scenario.left}]`);
 process.exit(0);
@@ -1536,6 +1639,7 @@ test_turnend_guard_extension_compels_one_continuation
 test_watch_extension_arms_and_delivers
 test_watch_extension_rearms_after_an_in_place_shutdown
 test_watch_extension_replays_a_pending_wake_after_an_in_place_shutdown
+test_watch_extension_coalesces_replayed_pending_by_content
 test_watch_extension_superseded_confirmation_is_not_a_failure
 test_watch_extension_failed_confirmation_spares_a_newer_arm
 test_watch_extension_dead_unclosed_child_does_not_hold_the_slot
