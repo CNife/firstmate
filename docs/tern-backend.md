@@ -29,7 +29,7 @@ Verify setup by spawning a small task and confirming metadata contains `backend=
 
 | Variable | Role |
 | --- | --- |
-| `FM_TERN_SESSION` | Optional session **name** override for tests/smoke only; default is `fm-<hometag>` from `bin/fm-backend-hometag-lib.sh`. Do not use it alone for destructive cleanup. |
+| `FM_TERN_SESSION` | Optional session **name** override for tests/smoke only; it wins over launcher inheritance and the default `fm-<hometag>` from `bin/fm-backend-hometag-lib.sh`. Do not use it alone for destructive cleanup. |
 | `FM_BACKEND_TERN_CTL_TIMEOUT` | Seconds bounding each `tern ctl` call (default `5`). |
 | `FM_BACKEND_TERN_SUBMIT_POLLS` | Native-state samples per Enter confirmation budget (default `6`). |
 | `FM_BACKEND_TERN_SUBMIT_MIN_SLEEP` | Minimum per-Enter confirmation budget before polling native state after an idle baseline (default `0.6`). |
@@ -46,9 +46,14 @@ A cleared-environment launch keeps the `TERN_*` identity and, like every backend
 
 ## Task shape and metadata
 
-Each home-owned container is one Tern session named `fm-<hometag>` (or `FM_TERN_SESSION` in tests).
-`tern new session` seeds that session with one ordinary shell tab; the adapter leaves that seed alone so the session stays alive after the last task tab closes.
+When Firstmate itself runs inside a Tern block (`TERM_PROGRAM=tern` with `$TERN_PANE` set) and `FM_TERN_SESSION` is unset, task tabs join the session that owns `$TERN_PANE`, so spawned work appears in Firstmate's own Tern Workspace instead of a separate one.
+That session is resolved strictly from `tern ls --json`: a malformed `$TERN_PANE`, an unreadable inventory, no matching session, or several matching sessions stops the spawn with an error rather than guessing or creating a session.
+The inherited session is never created, renamed, or seeded by the adapter.
+`FM_TERN_SESSION` (tests/smoke) wins over launcher inheritance with a session **name**.
+Outside a Tern block the adapter falls back to its own home-owned session named `fm-<hometag>`, creating it with `tern new session`, which seeds it with one ordinary shell tab; the adapter leaves that seed alone so the session stays alive after the last task tab closes.
 Each task is one keep-open tab whose title is renamed to `fm-<hometag>-<id>` (and read back); the caller-facing label remains `fm-<id>`.
+Project code isolation is still a Treehouse worktree per task, never the Tern session.
+`list_live` scans every session in the inventory when `FM_TERN_SESSION` is unset, so inherited-session task tabs are still discovered, and only that named session when it is set.
 
 Ids are 64-bit integers that are globally unique per Tern window.
 The firstmate endpoint and recorded `window=` target are `<session-id>:<block-id>` (digits only on both sides).
@@ -155,6 +160,7 @@ No successful `ctl` agent read was possible on this host.
 
 Kill closes the task block with `tern close <session>/<block>`.
 It returns 0 when the block is already gone, and returns 1 with stderr (closing nothing, so teardown keeps the task records) when inventory is unreadable, the block moved sessions, the block is still in the recorded session but its tab no longer carries the task's scoped title, or the block is still present after a failed close.
+Kill never closes or renames the inherited session itself, only the task's own block.
 
 Real tests may share the captain's running Tern daemon rather than inventing an isolated window.
 `tests/tern-test-safety.sh` permits cleanup only for a currently listed session whose name carries the `fm-test-` prefix and whose id the test created.
