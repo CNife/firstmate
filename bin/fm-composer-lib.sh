@@ -2496,7 +2496,7 @@ _fm_composer_agy_verdict() {  # <plain-screen> <cursor-row>
   [ -n "$status" ] || return 1
   case "$status" in *'esc to cancel'*) return 1 ;; esac
   case "$status" in
-    *' · low'|*' · medium'|*' · high') ;;
+    *' · low'|*' · medium'|*' · high'|*' · xhigh') ;;
     *) return 1 ;;
   esac
   while IFS= read -r tail_row; do

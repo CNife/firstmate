@@ -45,7 +45,7 @@ send_note_with_repair() {
   local req_id=$1
   local text=$2
   local out rc=0 note_id
-  out=$("$INBOX_BIN" note --request-id "$req_id" --json -- "$text" 2>&1) || rc=$?
+  out=$("$INBOX_BIN" note --request-id "$req_id" --json -- "$text") || rc=$?
   if [ "$rc" -eq 0 ]; then
     printf '%s\n' "$out"
     return 0
@@ -145,6 +145,9 @@ for idx, item in enumerate(items):
             sys.stderr.write(f"fm-discuss-handoff: item[{idx}] missing required field: {req}\n")
             sys.exit(1)
     tid = str(item["id"])
+    if not tid or "/" in tid or "\\" in tid or tid in (".", "..") or ".." in tid:
+        sys.stderr.write(f"fm-discuss-handoff: invalid task id: {tid}\n")
+        sys.exit(1)
     cmd = [tasks_bin, "add", tid, str(item["title"]), "--kind", str(item["kind"]), "--repo", str(item["repo"])]
     plan_file = item.get("plan_file")
     archived_plan = None
@@ -155,7 +158,8 @@ for idx, item in enumerate(items):
         dest_dir = os.path.join(data_dir, tid)
         os.makedirs(dest_dir, exist_ok=True)
         archived_plan = os.path.join(dest_dir, "plan.md")
-        shutil.copyfile(plan_file, archived_plan)
+        if os.path.realpath(plan_file) != os.path.realpath(archived_plan):
+            shutil.copyfile(plan_file, archived_plan)
     body = item.get("body")
     body_file = item.get("body_file")
     if body_file:

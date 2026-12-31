@@ -593,7 +593,7 @@ fm_backend_hc_group_has_agent() {  # <pid>
   ps_out=$(LC_ALL=C ps -A -o pid=,pgid=,comm= 2>/dev/null) || return 2
   while read -r member mpgid comm; do
     [ "$mpgid" = "$pgid" ] && [ "$member" != "$pid" ] || continue
-    args=$(LC_ALL=C ps -o args= -p "$member" 2>/dev/null) || return 2
+    args=$(LC_ALL=C ps -o args= -p "$member" 2>/dev/null) || continue
     [ "$(fm_agent_process_classify "$comm" "${args%% *}" "$args" "$member")" = agent ] && return 0
   done <<EOF
 $ps_out
