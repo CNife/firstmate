@@ -54,9 +54,16 @@ make_world() {
   cat > "$fakebin/gh" <<SH
 #!/usr/bin/env bash
 # The base branch's required checks: gh.branch.json (unprotected by default,
-# gh.branch.fail fails the read), with no rulesets.
+# gh.branch.fail fails the read), with no rulesets; gh.rules.plan answers the
+# rules read the way a plan without branch rules does. The REST check runs and
+# workflow runs at the head come from gh.check-runs.json and
+# gh.workflow-runs.json.
 case "\$*" in
-  *"/rules/branches/"*) echo '[]'; exit 0 ;;
+  *"/rules/branches/"*)
+    [ ! -e "$world/gh.rules.plan" ] || { echo 'gh: Upgrade to GitHub Pro or make this repository public to enable this feature. (HTTP 403)' >&2; exit 1; }
+    echo '[]'; exit 0 ;;
+  *"/check-runs"*) cat "$world/gh.check-runs.json"; exit \$? ;;
+  *"/actions/runs"*) cat "$world/gh.workflow-runs.json"; exit \$? ;;
   *"/branches/"*) [ ! -e "$world/gh.branch.fail" ] || exit 1; cat "$world/gh.branch.json" 2>/dev/null || echo '{"protected":false}'; exit 0 ;;
 esac
 # Serves gh.<n>.json for the n-th GraphQL read, repeating the last one.
@@ -362,6 +369,58 @@ test_parked_lane_relaunches_when_a_required_named_check_fails() {
   pass "a lane parked green relaunches when a named check the base branch requires fails on the same head"
 }
 
+# REST fixtures github_declared_checks_unmet reads: one github-actions
+# pull_request check run of <name> at this world's head, with <conclusion>.
+declared_check_runs() {  # <world> <name> <conclusion>
+  local world=$1 name=$2 conclusion=$3 head
+  head=$(cat "$world/head")
+  jq -nc --arg h "$head" --arg name "$name" --arg conclusion "$conclusion" \
+    '{check_runs: [{name: $name, status: "completed", conclusion: $conclusion,
+      started_at: "2026-01-01T00:00:00Z", app: {id: 15368, slug: "github-actions"},
+      check_suite: {id: 1}, head_sha: $h}]}' > "$world/gh.check-runs.json"
+  jq -nc --arg h "$head" \
+    '{workflow_runs: [{check_suite_id: 1, event: "pull_request", head_sha: $h}]}' \
+    > "$world/gh.workflow-runs.json"
+}
+
+test_parked_lane_relaunches_when_a_declared_required_named_check_fails() {
+  local w contexts out
+  contexts=$(jq -nc '[{__typename:"CheckRun", name:"Full suite", status:"COMPLETED", conclusion:"SUCCESS"},
+    {__typename:"CheckRun", name:"Lint", status:"COMPLETED", conclusion:"SUCCESS"}]')
+  w=$(make_world maintainer-declared-parked "$GH_URL")
+  : > "$w/gh.rules.plan"
+  printf 'Full suite\n' > "$w/config/park-maintainer-checks"
+  printf '%s\n' 'github.com/example/repo github-actions pull_request Full suite' \
+    > "$w/config/github-required-checks"
+  declared_check_runs "$w" "Full suite" success
+  gh_fixture "$w/gh.1.json" 'rollup="SUCCESS"' "contexts=$contexts"
+  out=$(run_park "$w" park lane 2>&1) || fail "maintainer-declared-parked: park refused: $out"
+  rm -f "$w/control.log"
+  declared_check_runs "$w" "Full suite" failure
+  gh_fixture "$w/gh.1.json" mss=UNSTABLE 'rollup="FAILURE"' \
+    "contexts=$(printf '%s' "$contexts" | jq -c '.[0].conclusion = "FAILURE"')"
+  expect_relaunch "$w" maintainer-declared-parked "checks are failing"
+
+  # A declaration for a different check does not turn an ordinary named
+  # maintainer check into a required one: the lane still parks and stays parked.
+  contexts=$(jq -nc '[{__typename:"CheckRun", name:"Full suite", status:"COMPLETED", conclusion:"FAILURE"},
+    {__typename:"CheckRun", name:"build", status:"COMPLETED", conclusion:"SUCCESS"}]')
+  w=$(make_world maintainer-other-declared "$GH_URL")
+  : > "$w/gh.rules.plan"
+  printf 'Full suite\n' > "$w/config/park-maintainer-checks"
+  printf '%s\n' 'github.com/example/repo github-actions pull_request build' \
+    > "$w/config/github-required-checks"
+  declared_check_runs "$w" build success
+  gh_fixture "$w/gh.1.json" mss=UNSTABLE 'rollup="FAILURE"' "contexts=$contexts"
+  expect_clean "$w" maintainer-other-declared-gate
+  out=$(run_park "$w" park lane 2>&1) || fail "maintainer-other-declared: park refused: $out"
+  rm -f "$w/control.log"
+  out=$(run_park "$w" tick 2>&1)
+  [ -z "$out" ] && [ ! -e "$w/control.log" ] \
+    || fail "maintainer-other-declared: a named maintainer check relaunched the lane: $out"
+  pass "a lane parked green relaunches when a named check the home declares as required fails on the same head, and an ordinary named maintainer check still waits when a different check is declared"
+}
+
 test_github_gate_refuses_until_every_required_check_reports() {
   local w
   w=$(make_world gh-required "$GH_URL")
@@ -375,6 +434,38 @@ test_github_gate_refuses_until_every_required_check_reports() {
   : > "$w/gh.branch.fail"
   expect_unclean "$w" required-unreadable "the required checks of the base branch could not be read"
   pass "github gate refuses while a required check of the base branch has not reported on the head, or the requirement cannot be read"
+}
+
+# On a plan that hides branch rules, the gate reads the home's declared
+# required checks through the merge guard's reading: a declared check that has
+# not reported, or whose own app and event have not succeeded, keeps the lane
+# unclean even when a same-named run from another event passed.
+test_github_gate_enforces_declared_required_checks_without_branch_rules() {
+  local w head
+  w=$(make_world gh-declared "$GH_URL")
+  head=$(cat "$w/head")
+  gh_fixture "$w/gh.1.json"
+  : > "$w/gh.rules.plan"
+  printf '%s\n' 'github.com/example/repo github-actions pull_request build' > "$w/config/github-required-checks"
+  printf '{"check_runs":[]}\n' > "$w/gh.check-runs.json"
+  printf '{"workflow_runs":[]}\n' > "$w/gh.workflow-runs.json"
+  expect_unclean "$w" declared-unreported "required check(s) build have not reported on head"
+  jq -nc --arg h "$head" '{check_runs: [
+      {name: "build", status: "completed", conclusion: "failure", started_at: "2026-11-14T10:00:00Z",
+       app: {id: 15368, slug: "github-actions"}, check_suite: {id: 1}, head_sha: $h},
+      {name: "build", status: "completed", conclusion: "success", started_at: "2026-11-14T10:05:00Z",
+       app: {id: 15368, slug: "github-actions"}, check_suite: {id: 2}, head_sha: $h}]}' > "$w/gh.check-runs.json"
+  jq -nc --arg h "$head" '{workflow_runs: [
+      {check_suite_id: 1, event: "pull_request", head_sha: $h},
+      {check_suite_id: 2, event: "workflow_dispatch", head_sha: $h}]}' > "$w/gh.workflow-runs.json"
+  expect_unclean "$w" declared-other-event "required check(s) build have not succeeded on head"
+  jq -nc --arg h "$head" '{workflow_runs: [
+      {check_suite_id: 1, event: "pull_request", head_sha: $h},
+      {check_suite_id: 2, event: "pull_request", head_sha: $h}]}' > "$w/gh.workflow-runs.json"
+  expect_clean "$w" declared-succeeded
+  rm "$w/gh.workflow-runs.json"
+  expect_unclean "$w" declared-unreadable "the required checks of the base branch could not be read"
+  pass "github gate enforces declared required checks by app and event on a plan without branch rules"
 }
 
 test_github_gate_waits_for_review_bots_or_quiet_window() {
@@ -1391,7 +1482,9 @@ fm_test_run \
   test_github_gate_parks_past_named_maintainer_checks \
   test_parked_lane_waiting_on_a_named_maintainer_check_stays_parked \
   test_parked_lane_relaunches_when_a_required_named_check_fails \
+  test_parked_lane_relaunches_when_a_declared_required_named_check_fails \
   test_github_gate_refuses_until_every_required_check_reports \
+  test_github_gate_enforces_declared_required_checks_without_branch_rules \
   test_github_gate_waits_for_review_bots_or_quiet_window \
   test_gitlab_gate_clean_and_unclean_conditions \
   test_park_stops_agent_records_lane_and_leases_slot \
